@@ -590,6 +590,9 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
         contextPct: 20,
         contextTokens: 12_000,
         windowTokens: 400_000,
+        offeredEffortLevels: ["minimal", "high"],
+        supportsModelVariants: false,
+        catalogModels: [{ id: "gpt-4.1", provider: "openai", tier: "balanced" }],
         cacheStats: { input: 10_000, cachedInput: 8_000, output: 500 },
       }),
       getWorkspaceDir: () => workspaceDir,
@@ -615,6 +618,14 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
     });
     expect(start.kind).toBe("handled_by_worker");
     expect(store.getThread("t-tel").isolatedTask?.startedAt).toBe(1_000_000);
+    const decideBody = fetchCalls.find((c) => c.url.endsWith("/harness/decide"))?.body as
+      | { runtime?: Record<string, unknown> }
+      | undefined;
+    expect(decideBody?.runtime).toMatchObject({
+      offeredEffortLevels: ["minimal", "high"],
+      supportsModelVariants: false,
+      tierHint: "balanced",
+    });
 
     // Advance clock 15 seconds while worker runs; enter_verifying updates lastDecision.at to 1_015_000,
     // yet durationMs must still report >= 15_000ms from card.startedAt!

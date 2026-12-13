@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ExecutionKind } from "../../packages/shared/contracts.ts";
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
-import { evaluateTurnExecutionPolicy } from "../../packages/shared/policy-eval.ts";
+import { evaluateTurnExecutionPolicy, findPolicyProfile } from "../../packages/shared/policy-eval.ts";
 import type { HarnessPolicyBundle, TaskDifficulty, TurnExecutionPolicy } from "../../packages/shared/policy-schema.ts";
 import { HarnessDecideRequestSchema } from "../../packages/shared/wire.ts";
 import { loadActivePolicy } from "./policy.ts";
@@ -595,7 +595,11 @@ export async function handleHarnessDecide(
       isoRaw.noul >= 0.78 &&
       clarityRaw?.choice === "clear_actionable";
     const scope: "intra_thread" | "isolated_worker" = isActionableIso ? "isolated_worker" : "intra_thread";
-    const profile = policy.models.find((m) => m.id === rt.model.replace(/\+priority$/i, ""));
+    const profile = findPolicyProfile(policy, rt.model);
+    const offeredEffortLevels = rt.offeredEffortLevels?.length ? rt.offeredEffortLevels : profile?.effortLevels;
+    const offeredVariants = rt.offeredVariants?.length ? rt.offeredVariants : profile?.variants;
+    const supportsModelVariants =
+      rt.supportsModelVariants !== undefined ? rt.supportsModelVariants : Boolean(offeredVariants?.length);
     recommendedPolicy = evaluateTurnExecutionPolicy({
       policy: policy ?? fallbackPolicy,
       phase: parsed.data.phase,
@@ -605,13 +609,14 @@ export async function handleHarnessDecide(
       difficultyP,
       driverKind: rt.driverKind,
       currentModel: rt.model,
+      ...(rt.tierHint ? { tierHint: rt.tierHint } : {}),
       pinnedEffort: rt.pinnedEffort,
       pinnedModel: rt.pinnedModel,
       autoRouteEnabled: rt.autoRoute,
       contextTokens: rt.contextTokens,
-      offeredEffortLevels: profile?.effortLevels,
-      offeredVariants: profile?.variants,
-      supportsModelVariants: Boolean(profile?.variants?.length),
+      offeredEffortLevels,
+      offeredVariants,
+      supportsModelVariants,
       ...(hasExistingProject !== undefined ? { hasExistingProject } : {}),
       ...(executionKind !== "workspace_build" ? { executionKind } : {}),
     });

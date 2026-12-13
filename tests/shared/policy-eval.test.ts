@@ -1,7 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { redactSensitivePayload, redactSensitiveText, type HarnessPolicyBundle } from "../../packages/shared/contracts.ts";
+import {
+  HarnessPolicyBundleSchema,
+  redactSensitivePayload,
+  redactSensitiveText,
+  type HarnessPolicyBundle,
+} from "../../packages/shared/contracts.ts";
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
-import { evaluateTurnExecutionPolicy } from "../../packages/shared/policy-eval.ts";
+import {
+  evaluateTurnExecutionPolicy,
+  findPolicyProfile,
+  inferTierFromName,
+  modelVendor,
+  type PolicyEvaluationInput,
+} from "../../packages/shared/policy-eval.ts";
+
+function evalPolicy(overrides: Partial<PolicyEvaluationInput>) {
+  return evaluateTurnExecutionPolicy({
+    policy: DEFAULT_HARNESS_POLICY,
+    phase: "direct",
+    planReadOnly: false,
+    scope: "fresh_turn",
+    difficulty: "standard",
+    difficultyP: 0.9,
+    driverKind: "codex",
+    currentModel: "gpt-4.1",
+    ...overrides,
+  });
+}
 
 describe("shared contracts and dual-axis policy evaluation", () => {
   it("redacts tokens, secrets, and private keys while preserving numeric token stats", () => {
@@ -267,5 +292,207 @@ describe("shared contracts and dual-axis policy evaluation", () => {
       offeredEffortLevels: ["low", "medium", "high", "xhigh"],
     });
     expect(unknownDeep.effortOverride).toBe("medium");
+  });
+
+  it("preserves user-selected new models when already at wanted tier or unclassified (P0)", () => {
+    const openaiCatalog = [
+      { id: "gpt-4.1", provider: "openai" },
+      { id: "gpt-5", provider: "openai" },
+      { id: "gpt-5-mini", provider: "openai" },
+      { id: "gpt-5.4", provider: "openai" },
+      { id: "gpt-5.4-pro", provider: "openai" },
+      { id: "gpt-5.4-mini", provider: "openai" },
+    ];
+    // 1. Same-tier model is never overwritten by earlier catalog entry or static preferredForIsolated model.
+    expect(
+      evalPolicy({
+        scope: "isolated_worker",
+        difficulty: "complex",
+        currentModel: "gpt-5.4-pro",
+        catalogModels: openaiCatalog,
+        executionKind: "research_or_audit",
+      }).modelOverride,
+    ).toBeUndefined();
+    expect(
+      evalPolicy({
+        scope: "fresh_turn",
+        difficulty: "standard",
+        currentModel: "gpt-4.1-custom",
+        tierHint: "balanced",
+        catalogModels: openaiCatalog,
+      }).modelOverride,
+    ).toBeUndefined();
+
+    // 2. Unclassified unknown new models (gpt-5.4, grok-5, chatgpt-4o-latest) stay preserved across scopes.
+    for (const [model, scope, difficulty] of [
+      ["gpt-5.4", "fresh_turn", "trivial"],
+      ["gpt-5.4", "isolated_worker", "deep_reasoning"],
+      ["chatgpt-4o-latest", "isolated_worker", "deep_reasoning"],
+      ["grok-5", "isolated_worker", "deep_reasoning"],
+    ] as const) {
+      expect(
+        evalPolicy({
+          scope,
+          difficulty,
+          currentModel: model,
+          catalogModels: [{ id: model, provider: "p1" }, { id: "gpt-5", provider: "p1" }, { id: "gpt-5-mini", provider: "p1" }],
+        }).modelOverride,
+      ).toBeUndefined();
+    }
+
+    // 3. Unknown new model WITH explicit fast/balanced signal still upgrades on deep_reasoning.
+    expect(
+      evalPolicy({
+        scope: "isolated_worker",
+        difficulty: "deep_reasoning",
+        currentModel: "gpt-5.4-mini",
+        catalogModels: openaiCatalog,
+      }).modelOverride?.model,
+    ).toBe("gpt-5");
+    expect(
+      evalPolicy({
+        scope: "isolated_worker",
+        difficulty: "deep_reasoning",
+        currentModel: "gpt-5.4",
+        catalogModels: openaiCatalog.map((m) => (m.id === "gpt-5.4" ? { ...m, tier: "balanced" as const } : m)),
+      }).modelOverride?.model,
+    ).toBe("gpt-5");
+
+    // 4. Refuse lateral/worse swap when wanted tier is absent from catalog.
+    expect(
+      evalPolicy({
+        scope: "isolated_worker",
+        difficulty: "deep_reasoning",
+        currentModel: "gpt-4.1",
+        catalogModels: [
+          { id: "gpt-4.1-alt", provider: "openai", tier: "balanced" },
+          { id: "gpt-4.1", provider: "openai" },
+          { id: "gpt-5-mini", provider: "openai" },
+        ],
+      }).modelOverride,
+    ).toBeUndefined();
+  });
+
+  it("infers tiers, canonical vendors, and blocks cross-vendor leaks accurately (P2)", () => {
+    const tierCases: Array<[string, "fast" | "balanced" | "flagship"]> = [
+      ["gpt-4.5", "balanced"],
+      ["claude-sonnet-4.5", "balanced"],
+      ["gpt-5.4", "balanced"],
+      ["chatgpt-4o-latest", "balanced"],
+      ["minimax-m1", "balanced"],
+      ["processor-v1", "balanced"],
+      ["solution-v2", "balanced"],
+      ["o3-mini", "fast"],
+      ["o4-mini", "fast"],
+      ["gpt-5-mini", "fast"],
+      ["gemini-3-pro-lite", "fast"],
+      ["claude-haiku-4-5", "fast"],
+      ["codex-mini-latest", "fast"],
+      ["o1", "flagship"],
+      ["o3", "flagship"],
+      ["o3-pro", "flagship"],
+      ["gpt-5.4-pro", "flagship"],
+      ["gemini-3-pro", "flagship"],
+      ["models/gemini-3-pro", "flagship"],
+      ["openai/o3-pro", "flagship"],
+      ["claude-opus-4-1", "flagship"],
+      ["gpt-5.4-codex-max", "flagship"],
+    ];
+    for (const [id, expected] of tierCases) {
+      expect(inferTierFromName(id), id).toBe(expected);
+    }
+
+    const vendorCases: Array<[string, string | null]> = [
+      ["o1", "openai"],
+      ["o3-mini", "openai"],
+      ["o4-mini", "openai"],
+      ["chatgpt-4o-latest", "openai"],
+      ["codex-mini-latest", "openai"],
+      ["openai/gpt-5.4", "openai"],
+      ["openai/future-codename", "openai"],
+      ["anthropic/claude-opus-4-1", "anthropic"],
+      ["us.anthropic.claude-sonnet-4-5", "anthropic"],
+      ["models/gemini-3-pro", "google"],
+      ["x-ai/grok-4.8", "xai"],
+      ["custom-mystery-1", null],
+    ];
+    for (const [id, expected] of vendorCases) {
+      expect(modelVendor(id), id).toBe(expected);
+    }
+
+    // Refuse cross-vendor selection when catalog omits provider and current vendor is unknown.
+    expect(
+      evalPolicy({
+        scope: "isolated_worker",
+        difficulty: "deep_reasoning",
+        currentModel: "custom-mystery-1",
+        tierHint: "fast",
+        catalogModels: [{ id: "custom-mystery-1" }, { id: "gpt-5" }],
+      }).modelOverride,
+    ).toBeUndefined();
+
+    // Case-insensitive and namespaced policy profile lookup.
+    expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "openai/GPT-5+priority")?.id).toBe("gpt-5");
+  });
+
+  it("supports minimal effort, guardrail defaultVariantEffortMap, and forward-compatible KV schemas (P2)", () => {
+    expect(
+      evalPolicy({
+        scope: "intra_thread",
+        difficulty: "standard",
+        offeredEffortLevels: ["minimal", "medium", "high"],
+      }).effortOverride,
+    ).toBe("minimal");
+
+    const variantPolicy: HarnessPolicyBundle = {
+      ...DEFAULT_HARNESS_POLICY,
+      engineGuardrails: [
+        {
+          driverKind: "variantForward",
+          defaultVariantEffortMap: { low: "thinking-low", high: "thinking-high", max: "missing-variant" },
+        },
+        {
+          driverKind: "variantReverse",
+          defaultVariantEffortMap: { "fast-mode": "low", "deep-mode": "high" },
+        },
+      ],
+    };
+
+    expect(
+      evalPolicy({
+        policy: variantPolicy,
+        scope: "intra_thread",
+        difficulty: "deep_reasoning",
+        driverKind: "variantForward",
+        supportsModelVariants: true,
+        offeredVariants: ["thinking-low", "thinking-high"],
+      }).variantOverride,
+    ).toBe("thinking-high");
+
+    expect(
+      evalPolicy({
+        policy: variantPolicy,
+        scope: "intra_thread",
+        difficulty: "standard",
+        driverKind: "variantReverse",
+        supportsModelVariants: true,
+        offeredVariants: ["fast-mode", "deep-mode"],
+      }).variantOverride,
+    ).toBe("fast-mode");
+
+    const parsed = HarnessPolicyBundleSchema.safeParse({
+      ...DEFAULT_HARNESS_POLICY,
+      futureBundleField: { ignored: true },
+      models: [
+        {
+          id: "future-model",
+          provider: "openai",
+          tier: "flagship",
+          effortLevels: ["minimal", "turbo-future"],
+          futureModelFlag: 42,
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
   });
 });

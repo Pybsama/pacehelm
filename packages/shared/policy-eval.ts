@@ -2,6 +2,7 @@ import type { ExecutionKind, HarnessCatalogModel, LifecyclePhase } from "./contr
 import { DEFAULT_HARNESS_POLICY } from "./default-policy.ts";
 import type {
   AutoRouteDecision,
+  HarnessEffortLevel,
   HarnessPolicyBundle,
   ModelTier,
   ModelTierProfile,
@@ -20,6 +21,7 @@ export interface PolicyEvaluationInput {
   driverKind: string;
   instanceId?: string;
   currentModel: string;
+  tierHint?: ModelTier;
   pinnedEffort?: boolean;
   pinnedModel?: boolean;
   autoRouteEnabled?: boolean;
@@ -32,18 +34,26 @@ export interface PolicyEvaluationInput {
   executionKind?: ExecutionKind;
 }
 
-const STANDARD_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-type StandardEffort = (typeof STANDARD_EFFORTS)[number];
+const EFFORT_ORDER: readonly HarnessEffortLevel[] = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
 
-function clampEffort(wanted: StandardEffort, available: readonly string[] | undefined): StandardEffort | undefined {
+function clampEffort(wanted: HarnessEffortLevel, available: readonly string[] | undefined): HarnessEffortLevel | undefined {
   if (!available || available.length === 0) return undefined;
-  if (available.includes(wanted)) return wanted;
-  const targetIdx = STANDARD_EFFORTS.indexOf(wanted);
-  let best: StandardEffort | undefined;
+  const availableSet = new Set(available.map((v) => v.trim().toLowerCase()).filter(Boolean));
+  if (availableSet.has(wanted)) return wanted;
+  const targetIdx = EFFORT_ORDER.indexOf(wanted);
+  let best: HarnessEffortLevel | undefined;
   let bestDist = 99;
-  for (const level of STANDARD_EFFORTS) {
-    if (!available.includes(level)) continue;
-    const dist = Math.abs(STANDARD_EFFORTS.indexOf(level) - targetIdx);
+  for (const level of EFFORT_ORDER) {
+    if (!availableSet.has(level)) continue;
+    const dist = Math.abs(EFFORT_ORDER.indexOf(level) - targetIdx);
     if (dist < bestDist) {
       bestDist = dist;
       best = level;
@@ -52,95 +62,264 @@ function clampEffort(wanted: StandardEffort, available: readonly string[] | unde
   return best;
 }
 
-function normalizeModelId(id: string): string {
+const EFFORT_SET = new Set<string>(EFFORT_ORDER);
+
+function buildEffortToVariantMap(
+  variantEffortMap: Record<string, string>,
+  availableByLower: Map<string, string>,
+): Map<HarnessEffortLevel, string> {
+  const effortToVariant = new Map<HarnessEffortLevel, string>();
+  for (const [rawKey, rawVal] of Object.entries(variantEffortMap)) {
+    const k = rawKey.trim().toLowerCase();
+    const v = rawVal.trim().toLowerCase();
+    const mapped =
+      EFFORT_SET.has(k) && availableByLower.has(v)
+        ? ([k as HarnessEffortLevel, availableByLower.get(v)!] as const)
+        : EFFORT_SET.has(v) && availableByLower.has(k)
+          ? ([v as HarnessEffortLevel, availableByLower.get(k)!] as const)
+          : null;
+    if (mapped && !effortToVariant.has(mapped[0])) {
+      effortToVariant.set(mapped[0], mapped[1]);
+    }
+  }
+  return effortToVariant;
+}
+
+function resolveVariantOverride(
+  wanted: HarnessEffortLevel,
+  available: readonly string[] | undefined,
+  variantEffortMap?: Record<string, string>,
+): string | undefined {
+  if (!available || available.length === 0) return undefined;
+  const availableByLower = new Map<string, string>();
+  for (const raw of available) {
+    const key = raw.trim().toLowerCase();
+    if (key && !availableByLower.has(key)) {
+      availableByLower.set(key, raw);
+    }
+  }
+  if (availableByLower.size === 0) return undefined;
+
+  if (variantEffortMap) {
+    const effortToVariant = buildEffortToVariantMap(variantEffortMap, availableByLower);
+    const matched = effortToVariant.size > 0 ? clampEffort(wanted, [...effortToVariant.keys()]) : undefined;
+    if (matched) return effortToVariant.get(matched);
+  }
+
+  const clamped = clampEffort(wanted, available);
+  return clamped ? availableByLower.get(clamped) : undefined;
+}
+
+/** Normalizes a model identifier by trimming whitespace, stripping `+priority`, and lowercasing. */
+export function normalizeModelId(id: string): string {
   return id.trim().replace(/\+priority$/i, "").toLowerCase();
 }
 
-function inferTierFromName(id: string): ModelTier {
-  const n = normalizeModelId(id);
-  if (/(?:astra|opus|pro-orchestrator-neon|ultra|max)\b/i.test(n)) return "flagship";
-  if (/(?:hydrogen|luna|haiku|flash|mini|nano|lite|small|fast|4\.5)\b/i.test(n)) return "fast";
-  return "balanced";
+function stripModelNamespace(normalizedId: string): string {
+  const slashIdx = normalizedId.lastIndexOf("/");
+  const afterSlash = slashIdx >= 0 ? normalizedId.slice(slashIdx + 1) : normalizedId;
+  return afterSlash.replace(
+    /^(?:(?:us|eu|ap|global)\.)?(?:anthropic|openai|google|meta|mistral|amazon|cohere|deepseek)\./i,
+    "",
+  );
 }
 
-function modelVendor(id: string): string | null {
-  const m = /^(gpt|claude|gemini|glm|deepseek|grok|qwen|mistral|llama|kimi)/i.exec(normalizeModelId(id));
-  return m ? m[1]!.toLowerCase() : null;
+const FAST_TIER_CUE_RE = /(?:^|[-_.])(?:hydrogen|luna|haiku|flash|mini|nano|lite|small|fast)(?:$|[-_.])/i;
+const FLAGSHIP_TIER_CUE_RE =
+  /(?:^|[-_.])(?:astra|opus|ultra|max|pro|sol|carbon)(?:$|[-_.])|^o[134](?:$|[-_.])/i;
+
+function inferExplicitTierFromName(id: string): "fast" | "flagship" | null {
+  const n = stripModelNamespace(normalizeModelId(id));
+  if (!n) return null;
+  // Check lightweight cues before flagship cues so hybrids like `o3-mini` or `gemini-3-pro-lite` stay fast.
+  if (FAST_TIER_CUE_RE.test(n)) return "fast";
+  if (FLAGSHIP_TIER_CUE_RE.test(n)) return "flagship";
+  return null;
 }
 
-function findPolicyProfile(policy: HarnessPolicyBundle, modelId: string): ModelTierProfile | undefined {
+/** Infers a model's routing tier from naming cues, falling back to `"balanced"`. */
+export function inferTierFromName(id: string): ModelTier {
+  return inferExplicitTierFromName(id) ?? "balanced";
+}
+
+const VENDOR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^(?:gpt|o[134](?:$|[-_.])|chatgpt|codex|openai(?:$|[-_.]))/i, "openai"],
+  [/^(?:claude|anthropic(?:$|[-_.]))/i, "anthropic"],
+  [/^(?:gemini|gemma|google(?:$|[-_.]))/i, "google"],
+  [/^(?:grok|x-?ai(?:$|[-_.]))/i, "xai"],
+  [/^deepseek/i, "deepseek"],
+  [/^qwen/i, "qwen"],
+  [/^(?:glm|zhipu|z-?ai(?:$|[-_.]))/i, "zhipu"],
+  [/^(?:mistral|mixtral|codestral)/i, "mistral"],
+  [/^(?:llama|meta-llama|meta(?:$|[-_.]))/i, "meta"],
+  [/^(?:kimi|moonshot)/i, "moonshot"],
+];
+
+function matchVendorToken(token: string): string | null {
+  for (const [pattern, vendor] of VENDOR_PATTERNS) {
+    if (pattern.test(token)) return vendor;
+  }
+  return null;
+}
+
+/** Identifies the canonical vendor family for a model ID after stripping provider namespaces. */
+export function modelVendor(id: string): string | null {
+  const norm = normalizeModelId(id);
+  if (!norm) return null;
+  const core = stripModelNamespace(norm);
+  const direct = matchVendorToken(core);
+  if (direct) return direct;
+  if (core !== norm) {
+    const prefix = norm.slice(0, norm.length - core.length);
+    const segments = prefix.split(/[/.]+/).filter(Boolean);
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const segVendor = matchVendorToken(segments[i]!);
+      if (segVendor) return segVendor;
+    }
+  }
+  return null;
+}
+
+/** Looks up a model profile in the policy bundle by exact normalized ID or bare model name. */
+export function findPolicyProfile(policy: HarnessPolicyBundle, modelId: string): ModelTierProfile | undefined {
   const norm = normalizeModelId(modelId);
-  return policy.models.find((m) => normalizeModelId(m.id) === norm);
+  const exact = policy.models.find((m) => normalizeModelId(m.id) === norm);
+  if (exact) return exact;
+  const bare = stripModelNamespace(norm);
+  if (bare !== norm) {
+    return policy.models.find((m) => normalizeModelId(m.id) === bare);
+  }
+  return undefined;
+}
+
+function resolveTierInfo(
+  policy: HarnessPolicyBundle,
+  modelId: string,
+  catalogTier?: ModelTier,
+  tierHint?: ModelTier,
+): { tier: ModelTier; known: boolean; profile?: ModelTierProfile } {
+  const profile = findPolicyProfile(policy, modelId);
+  if (profile) {
+    return { tier: profile.tier, known: true, profile };
+  }
+  const hintedTier = catalogTier ?? tierHint;
+  if (hintedTier) {
+    return { tier: hintedTier, known: true };
+  }
+  const explicit = inferExplicitTierFromName(modelId);
+  if (explicit) {
+    return { tier: explicit, known: true };
+  }
+  return { tier: "balanced", known: false };
+}
+
+function fitsContextWindow(windowTokens: number | undefined, contextTokens: number | undefined): boolean {
+  if (!windowTokens || !contextTokens) return true;
+  return contextTokens <= windowTokens * 0.6;
+}
+
+const TIER_RANK: Record<ModelTier, number> = { fast: 0, balanced: 1, flagship: 2 };
+
+function matchesProviderBoundary(
+  opt: HarnessCatalogModel,
+  currentOpt: HarnessCatalogModel | undefined,
+  currentVendor: string | null,
+): boolean {
+  if (currentOpt?.provider || opt.provider) {
+    return opt.provider === currentOpt?.provider;
+  }
+  const optVendor = modelVendor(opt.id);
+  return Boolean(currentVendor && optVendor && optVendor === currentVendor);
+}
+
+function filterCrossBoundaryCandidates(params: {
+  catalogModels: readonly HarnessCatalogModel[];
+  currentModel: string;
+  currentOpt?: HarnessCatalogModel;
+  currentVendor: string | null;
+  policy: HarnessPolicyBundle;
+  contextTokens?: number;
+}): HarnessCatalogModel[] {
+  const { catalogModels, currentModel, currentOpt, currentVendor, policy, contextTokens } = params;
+  const hasPriority = /\+priority$/i.test(currentModel);
+  return catalogModels.filter((opt) => {
+    if (opt.custom) return false;
+    if (!matchesProviderBoundary(opt, currentOpt, currentVendor)) return false;
+    const optPriority = /\+priority$/i.test(opt.id);
+    const priorityOk = hasPriority
+      ? optPriority || !catalogModels.some((c) => c.id === `${opt.id}+priority`)
+      : !optPriority;
+    if (!priorityOk) return false;
+    const optWindow = opt.contextWindow ?? findPolicyProfile(policy, opt.id)?.contextWindow;
+    return fitsContextWindow(optWindow, contextTokens);
+  });
 }
 
 function selectCrossBoundaryModel(input: {
   policy: HarnessPolicyBundle;
   wantedTier: ModelTier;
   currentModel: string;
+  tierHint?: ModelTier;
   catalogModels?: readonly HarnessCatalogModel[];
   contextTokens?: number;
   scope: "isolated_worker" | "fresh_turn";
 }): { model: string; tier: ModelTier; effortLevels?: readonly string[]; variants?: ReadonlyArray<{ id: string }>; reason: string } | null {
-  const { policy, wantedTier, currentModel, catalogModels, contextTokens, scope } = input;
+  const { policy, wantedTier, currentModel, tierHint, catalogModels, contextTokens, scope } = input;
   if (!catalogModels || catalogModels.length <= 1) return null;
 
   const currentOpt = catalogModels.find((c) => c.id === currentModel);
   if (currentOpt?.custom) return null;
 
-  const hasPriority = /\+priority$/i.test(currentModel);
+  const currentInfo = resolveTierInfo(policy, currentModel, currentOpt?.tier, tierHint);
+  const currentWindow = currentOpt?.contextWindow ?? currentInfo.profile?.contextWindow;
+  const currentFitsContext = fitsContextWindow(currentWindow, contextTokens);
+
+  // Preserve the active/selected model whenever it already satisfies the wanted tier or is an unclassified new model.
+  if (currentFitsContext && (currentInfo.tier === wantedTier || !currentInfo.known)) {
+    return null;
+  }
+
   const currentVendor = modelVendor(currentModel);
-  const tierRank: Record<ModelTier, number> = { fast: 0, balanced: 1, flagship: 2 };
+  if (!currentOpt?.provider && !currentVendor) {
+    return null;
+  }
 
-  const candidates = catalogModels
-    .filter((opt) => !opt.custom)
-    .filter((opt) => {
-      if (currentOpt?.provider || opt.provider) {
-        return opt.provider === currentOpt?.provider;
-      }
-      const optVendor = modelVendor(opt.id);
-      if (currentVendor && optVendor) return optVendor === currentVendor;
-      return true;
-    })
-    .filter((opt) => {
-      // Preserve +priority suffix preference only if user was already using priority
-      const optPriority = /\+priority$/i.test(opt.id);
-      return hasPriority ? optPriority || !catalogModels.some((c) => c.id === `${opt.id}+priority`) : !optPriority;
-    })
-    .filter((opt) => {
-      if (!opt.contextWindow || !contextTokens) return true;
-      return contextTokens <= opt.contextWindow * 0.6;
-    });
-
+  const candidates = filterCrossBoundaryCandidates({
+    catalogModels,
+    currentModel,
+    currentOpt,
+    currentVendor,
+    policy,
+    contextTokens,
+  });
   if (candidates.length === 0) return null;
 
   const scored = candidates.map((opt) => {
-    const profile = findPolicyProfile(policy, opt.id);
-    const tier = profile?.tier ?? inferTierFromName(opt.id);
-    const excludedDowngrade = profile?.excludeFromAutoDowngrade === true && opt.id !== currentModel;
-    const preferredIso = scope === "isolated_worker" && profile?.preferredForIsolated === true ? 1 : 0;
-    return { opt, tier, profile, excludedDowngrade, preferredIso };
+    const info = resolveTierInfo(policy, opt.id, opt.tier);
+    const excludedDowngrade = info.profile?.excludeFromAutoDowngrade === true && opt.id !== currentModel;
+    const preferredIso = scope === "isolated_worker" && info.profile?.preferredForIsolated === true ? 1 : 0;
+    return { opt, tier: info.tier, excludedDowngrade, preferredIso };
   });
 
   // Never downgrade into models explicitly marked excludeFromAutoDowngrade.
-  const eligible = scored.filter((item) => {
-    if (item.excludedDowngrade && tierRank[item.tier] <= tierRank[wantedTier]) return false;
-    return true;
-  });
+  const eligible = scored.filter((item) => !(item.excludedDowngrade && TIER_RANK[item.tier] <= TIER_RANK[wantedTier]));
   const pool = eligible.length > 0 ? eligible : scored;
 
   const exactTier = pool.filter((p) => p.tier === wantedTier);
   const picked =
-    (scope === "isolated_worker"
-      ? exactTier.sort((a, b) => b.preferredIso - a.preferredIso)[0]
-      : exactTier[0]) ??
+    (scope === "isolated_worker" ? exactTier.sort((a, b) => b.preferredIso - a.preferredIso)[0] : exactTier[0]) ??
     pool.sort((a, b) => {
-      const da = Math.abs(tierRank[a.tier] - tierRank[wantedTier]);
-      const db = Math.abs(tierRank[b.tier] - tierRank[wantedTier]);
-      if (da !== db) return da - db;
-      return tierRank[b.tier] - tierRank[a.tier];
+      const da = Math.abs(TIER_RANK[a.tier] - TIER_RANK[wantedTier]);
+      const db = Math.abs(TIER_RANK[b.tier] - TIER_RANK[wantedTier]);
+      return da !== db ? da - db : TIER_RANK[b.tier] - TIER_RANK[a.tier];
     })[0];
 
   if (!picked || picked.opt.id === currentModel) return null;
+  const pickedDist = Math.abs(TIER_RANK[picked.tier] - TIER_RANK[wantedTier]);
+  const currentDist = Math.abs(TIER_RANK[currentInfo.tier] - TIER_RANK[wantedTier]);
+  if (currentFitsContext && pickedDist >= currentDist) {
+    return null;
+  }
   return {
     model: picked.opt.id,
     tier: picked.tier,
@@ -150,7 +329,7 @@ function selectCrossBoundaryModel(input: {
   };
 }
 
-function resolvePlanReadOnlyEffort(difficulty: TaskDifficulty, hasExistingProject?: boolean): StandardEffort {
+function resolvePlanReadOnlyEffort(difficulty: TaskDifficulty, hasExistingProject?: boolean): HarnessEffortLevel {
   if (hasExistingProject === true) {
     if (difficulty === "deep_reasoning") return "high";
     if (difficulty === "complex") return "medium";
@@ -159,7 +338,9 @@ function resolvePlanReadOnlyEffort(difficulty: TaskDifficulty, hasExistingProjec
   return difficulty === "deep_reasoning" ? "medium" : "low";
 }
 
-function boostEffortOneStep(effort: StandardEffort): StandardEffort {
+function boostEffortOneStep(effort: HarnessEffortLevel): HarnessEffortLevel {
+  if (effort === "none") return "minimal";
+  if (effort === "minimal") return "low";
   if (effort === "low") return "medium";
   if (effort === "medium") return "high";
   return effort;
@@ -192,9 +373,9 @@ function resolveTargetTier(
 function resolveWantedEffort(
   input: Pick<PolicyEvaluationInput, "scope" | "planReadOnly" | "hasExistingProject" | "executionKind">,
   effectiveDifficulty: TaskDifficulty,
-  activeRule: { isolatedEffort: StandardEffort; intraThreadEffort: StandardEffort },
-): StandardEffort {
-  let base: StandardEffort;
+  activeRule: { isolatedEffort: HarnessEffortLevel; intraThreadEffort: HarnessEffortLevel },
+): HarnessEffortLevel {
+  let base: HarnessEffortLevel;
   if (input.scope === "isolated_worker") {
     base = activeRule.isolatedEffort;
   } else if (input.planReadOnly) {
@@ -270,9 +451,10 @@ export function evaluateTurnExecutionPolicy(input: PolicyEvaluationInput): TurnE
     };
   }
 
+  const currentCatalogTier = input.catalogModels?.find((c) => c.id === input.currentModel)?.tier;
   let targetModel = input.currentModel;
   let targetTier: ModelTier | undefined =
-    findPolicyProfile(policy, input.currentModel)?.tier ?? inferTierFromName(input.currentModel);
+    resolveTierInfo(policy, input.currentModel, currentCatalogTier, input.tierHint).tier;
   let modelOverride: TurnExecutionPolicy["modelOverride"];
   let availableEfforts = input.offeredEffortLevels;
   let availableVariants = input.offeredVariants;
@@ -284,6 +466,7 @@ export function evaluateTurnExecutionPolicy(input: PolicyEvaluationInput): TurnE
       policy,
       wantedTier,
       currentModel: input.currentModel,
+      tierHint: input.tierHint,
       catalogModels: input.catalogModels,
       contextTokens: input.contextTokens,
       scope: input.scope,
@@ -309,7 +492,7 @@ export function evaluateTurnExecutionPolicy(input: PolicyEvaluationInput): TurnE
 
   if (!input.pinnedEffort) {
     if (input.supportsModelVariants && availableVariants && availableVariants.length > 0) {
-      variantOverride = clampEffort(wantedEffort, availableVariants);
+      variantOverride = resolveVariantOverride(wantedEffort, availableVariants, guardrail?.defaultVariantEffortMap);
     } else if (availableEfforts && availableEfforts.length > 0) {
       effortOverride = clampEffort(wantedEffort, availableEfforts);
     }

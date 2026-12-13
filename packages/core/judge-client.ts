@@ -6,6 +6,7 @@ import {
   type IntentClarity,
   type JudgeLayer,
   type LifecyclePhase,
+  type ModelTier,
   type SessionLifecycleDecision,
   type TaskDifficulty,
   type VerificationTier,
@@ -43,6 +44,10 @@ export interface PreTurnJudgeInput {
     windowTokens?: number;
     priorTurnUsedTools?: boolean;
     autoRoute?: boolean;
+    offeredEffortLevels?: readonly string[];
+    offeredVariants?: readonly string[];
+    supportsModelVariants?: boolean;
+    tierHint?: ModelTier;
   };
 }
 

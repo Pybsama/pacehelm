@@ -281,11 +281,26 @@ interface JudgedBeforeTurnContext extends BeforeTurnContext {
   isShortAnaphora: boolean;
 }
 
+function sanitizeCapabilityList(values: readonly string[] | undefined, maxItems: number): string[] | undefined {
+  if (!values || values.length === 0) return undefined;
+  const cleaned: string[] = [];
+  for (const raw of values) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 64) continue;
+    cleaned.push(trimmed);
+    if (cleaned.length >= maxItems) break;
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function buildPreTurnRuntimeInput(
   runtime: HarnessThreadRuntimeContext | undefined,
   autoRoute: boolean,
 ): PreTurnJudgeInput["runtime"] | undefined {
   if (!runtime) return undefined;
+  const offeredEffortLevels = sanitizeCapabilityList(runtime.offeredEffortLevels, 16);
+  const offeredVariants = sanitizeCapabilityList(runtime.offeredVariants, 32);
+  const tierHint = runtime.tierHint ?? runtime.catalogModels?.find((c) => c.id === runtime.model)?.tier;
   return {
     driverKind: runtime.driverKind,
     model: runtime.model,
@@ -296,6 +311,10 @@ function buildPreTurnRuntimeInput(
     ...(runtime.contextTokens !== undefined ? { contextTokens: runtime.contextTokens } : {}),
     ...(runtime.windowTokens !== undefined ? { windowTokens: runtime.windowTokens } : {}),
     autoRoute,
+    ...(offeredEffortLevels ? { offeredEffortLevels } : {}),
+    ...(offeredVariants ? { offeredVariants } : {}),
+    ...(runtime.supportsModelVariants !== undefined ? { supportsModelVariants: runtime.supportsModelVariants } : {}),
+    ...(tierHint ? { tierHint } : {}),
   };
 }
 

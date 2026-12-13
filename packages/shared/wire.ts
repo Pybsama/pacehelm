@@ -3,6 +3,7 @@ import {
   AutoRouteDecisionSchema,
   HarnessPolicyBundleSchema,
   HarnessTelemetryEventSchema,
+  MODEL_TIERS,
   type TaskDifficulty,
   TurnExecutionPolicySchema,
 } from "./policy-schema.ts";
@@ -24,6 +25,10 @@ export const HarnessDecideRequestSchema = z.strictObject({
       windowTokens: z.number().positive().optional(),
       priorTurnUsedTools: z.boolean().optional(),
       autoRoute: z.boolean().optional(),
+      offeredEffortLevels: z.array(z.string().min(1).max(64)).max(16).optional(),
+      offeredVariants: z.array(z.string().min(1).max(64)).max(32).optional(),
+      supportsModelVariants: z.boolean().optional(),
+      tierHint: z.enum(MODEL_TIERS).optional(),
     })
     .optional(),
 });

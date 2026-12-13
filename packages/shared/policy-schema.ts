@@ -3,7 +3,7 @@ import { z } from "zod";
 export const VERIFICATION_TIERS = ["none", "checkpoint", "full_signoff"] as const;
 export type VerificationTier = (typeof VERIFICATION_TIERS)[number];
 
-export const VerificationPolicySchema = z.strictObject({
+export const VerificationPolicySchema = z.object({
   enabled: z.boolean().default(true),
   checkpointMaxAutoFixRounds: z.number().int().min(0).max(3).default(1),
   fullSignoffMaxAutoFixRounds: z.number().int().min(0).max(3).default(2),
@@ -26,18 +26,18 @@ export type ExecutionKind = (typeof EXECUTION_KINDS)[number];
 export const MODEL_TIERS = ["fast", "balanced", "flagship"] as const;
 export type ModelTier = (typeof MODEL_TIERS)[number];
 
-export const EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type HarnessEffortLevel = (typeof EFFORT_LEVELS)[number];
 
 export const THINKING_BALANCES = ["optimal", "overthinking", "underthinking"] as const;
 export type ThinkingBalance = (typeof THINKING_BALANCES)[number];
 
-export const ModelTierProfileSchema = z.strictObject({
+export const ModelTierProfileSchema = z.object({
   id: z.string().min(1).max(160),
   provider: z.string().min(1).max(64),
   tier: z.enum(MODEL_TIERS),
   contextWindow: z.number().int().positive().optional(),
-  effortLevels: z.array(z.enum(EFFORT_LEVELS)).optional(),
+  effortLevels: z.array(z.string().min(1).max(64)).optional(),
   variants: z.array(z.string().min(1).max(64)).optional(),
   excludeFromAutoDowngrade: z.boolean().optional(),
   excludeFromClarifying: z.boolean().optional(),
@@ -45,7 +45,7 @@ export const ModelTierProfileSchema = z.strictObject({
 });
 export type ModelTierProfile = z.infer<typeof ModelTierProfileSchema>;
 
-export const EngineGuardrailSchema = z.strictObject({
+export const EngineGuardrailSchema = z.object({
   driverKind: z.string().min(1).max(64),
   disableNativePlanMode: z.boolean().optional(),
   defaultVariantEffortMap: z.record(z.string(), z.string()).optional(),
@@ -54,20 +54,20 @@ export const EngineGuardrailSchema = z.strictObject({
 });
 export type EngineGuardrail = z.infer<typeof EngineGuardrailSchema>;
 
-export const DifficultyEffortRuleSchema = z.strictObject({
+export const DifficultyEffortRuleSchema = z.object({
   difficulty: z.enum(TASK_DIFFICULTIES),
   minConfidence: z.number().min(0).max(1).default(0.65),
-  intraThreadEffort: z.enum(["low", "medium", "high", "xhigh"]),
-  isolatedEffort: z.enum(["low", "medium", "high", "xhigh"]),
+  intraThreadEffort: z.enum(EFFORT_LEVELS),
+  isolatedEffort: z.enum(EFFORT_LEVELS),
   isolatedTier: z.enum(MODEL_TIERS),
   freshStartTier: z.enum(MODEL_TIERS),
 });
 export type DifficultyEffortRule = z.infer<typeof DifficultyEffortRuleSchema>;
 
-export const HarnessPolicyBundleSchema = z.strictObject({
+export const HarnessPolicyBundleSchema = z.object({
   version: z.string().min(1).max(64),
   updatedAt: z.number().int().nonnegative(),
-  thresholds: z.strictObject({
+  thresholds: z.object({
     clarifyMinConfidence: z.number().min(0).max(1),
     planConfirmMinConfidence: z.number().min(0).max(1),
     topicShiftMinConfidence: z.number().min(0).max(1),
@@ -93,7 +93,7 @@ export const AutoRouteDecisionSchema = z.strictObject({
   difficultyP: z.number().min(0).max(1),
   targetModel: z.string().optional(),
   targetTier: z.enum(MODEL_TIERS).optional(),
-  targetEffort: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+  targetEffort: z.enum(EFFORT_LEVELS).optional(),
   targetVariant: z.string().optional(),
   reason: z.string().max(160),
   pinnedByUser: z.boolean().optional(),
@@ -111,7 +111,7 @@ export const TurnExecutionPolicySchema = z.strictObject({
       reason: z.string().max(160),
     })
     .optional(),
-  effortOverride: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+  effortOverride: z.enum(EFFORT_LEVELS).optional(),
   variantOverride: z.string().min(1).max(64).optional(),
   autoRoute: AutoRouteDecisionSchema.optional(),
 });

@@ -1,5 +1,12 @@
 import { z } from "zod";
-import type { AutoRouteDecision, ExecutionKind, TaskDifficulty, TurnExecutionPolicy, VerificationTier } from "./policy-schema.ts";
+import type {
+  AutoRouteDecision,
+  ExecutionKind,
+  ModelTier,
+  TaskDifficulty,
+  TurnExecutionPolicy,
+  VerificationTier,
+} from "./policy-schema.ts";
 
 export {
   AutoRouteDecisionSchema,
@@ -256,6 +263,7 @@ export interface HarnessCatalogModel {
   id: string;
   label?: string;
   provider?: string;
+  tier?: ModelTier;
   custom?: boolean;
   contextWindow?: number;
   effortLevels?: readonly string[];
@@ -268,6 +276,7 @@ export interface HarnessThreadRuntimeContext {
   driverKind: string;
   instanceId?: string;
   model: string;
+  tierHint?: ModelTier;
   effort?: string;
   variant?: string;
   pinnedEffort?: boolean;

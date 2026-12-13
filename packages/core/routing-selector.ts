@@ -52,6 +52,7 @@ export function selectTurnExecutionPolicy(input: SelectTurnPolicyInput): TurnExe
     driverKind: runtime.driverKind,
     instanceId: runtime.instanceId,
     currentModel: runtime.model,
+    ...(runtime.tierHint ? { tierHint: runtime.tierHint } : {}),
     pinnedEffort: runtime.pinnedEffort ?? Boolean(runtime.effort || runtime.variant),
     pinnedModel: runtime.pinnedModel ?? runtime.threadPinnedModel ?? false,
     autoRouteEnabled: input.autoRouteEnabled,

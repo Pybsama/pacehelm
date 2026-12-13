@@ -1,8 +1,45 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
 import { createPaceGateCloudWorker } from "../src/index.ts";
 import { resetDeciderRateLimitsForTests } from "../src/decider.ts";
 import { resetPolicyCacheForTests } from "../src/policy.ts";
 import { POLICIES_NONE, mockKvStore } from "./helpers.ts";
+
+async function postDecide(
+  worker: ReturnType<typeof createPaceGateCloudWorker>,
+  env: Env,
+  runtime: Record<string, unknown>,
+  phase: "direct" | "clarifying" = "direct",
+) {
+  const res = await worker.fetch(
+    new Request("https://internal/v1/harness/decide", {
+      method: "POST",
+      headers: { "x-harness-user-id": "usr_dyn", "x-harness-plan": "pro", "content-type": "application/json" },
+      body: JSON.stringify({
+        seam: "sessionLifecycle",
+        phase,
+        state: { currentMessage: "Analyze concurrency bottleneck" },
+        questions: {
+          intentClarity: { type: "choice", instructions: "classify", criteria: { clear_small: "s", clear_actionable: "a" } },
+          topicShift: { type: "noul", instructions: "shift" },
+          needsIsolatedExec: { type: "noul", instructions: "iso" },
+          taskDifficulty: { type: "choice", instructions: "diff", criteria: { standard: "st", deep_reasoning: "d" } },
+        },
+        runtime,
+      }),
+    }),
+    env,
+  );
+  expect(res.status).toBe(200);
+  return (await res.json()) as {
+    policyVersion: string;
+    recommendedPolicy?: {
+      effortOverride?: string;
+      variantOverride?: string;
+      autoRoute?: { targetTier?: string };
+    };
+  };
+}
 
 describe("pacegate-cloud Worker", () => {
   afterEach(() => {
@@ -395,5 +432,70 @@ describe("pacegate-cloud Worker", () => {
     const research = await callDecide();
     expect(research.recommendedPolicy?.autoRoute?.scope).toBe("isolated_worker");
     expect(research.recommendedPolicy?.effortOverride).toBe("medium");
+  });
+
+  it("uses runtime capability passthrough, normalized lookup, and forward-compatible KV policy in /v1/harness/decide", async () => {
+    const kv = mockKvStore({
+      "harness:policy:active:v1": JSON.stringify({
+        ...DEFAULT_HARNESS_POLICY,
+        version: "2026.12.13-kv-forward",
+        futureExtensionKey: "ignored-safely",
+        models: [
+          ...DEFAULT_HARNESS_POLICY.models,
+          {
+            id: "future-kv-model",
+            provider: "openai",
+            tier: "flagship",
+            effortLevels: ["minimal", "high", "experimental-tier"],
+            futureProfileKey: true,
+          },
+        ],
+      }),
+    });
+    const worker = createPaceGateCloudWorker();
+    const env = {
+      AI: {
+        run: vi.fn(async () => ({
+          answers: {
+            intentClarity: { choice: "clear_actionable", probabilities: { clear_actionable: 0.92 } },
+            topicShift: { noul: 0.05 },
+            needsIsolatedExec: { noul: 0.1 },
+            taskDifficulty: { choice: "deep_reasoning", probabilities: { deep_reasoning: 0.9 } },
+          },
+        })),
+      },
+      HARNESS_POLICY_KV: kv,
+    } as unknown as Env;
+
+    // 1. Unknown new OpenAI model receives effortOverride via runtime offeredEffortLevels + tierHint.
+    const unknownEffort = await postDecide(worker, env, {
+      driverKind: "codex",
+      model: "gpt-5.4",
+      autoRoute: true,
+      offeredEffortLevels: ["minimal", "medium", "high"],
+      tierHint: "flagship",
+    });
+    expect(unknownEffort.policyVersion).toBe("2026.12.13-kv-forward");
+    expect(unknownEffort.recommendedPolicy?.effortOverride).toBe("high");
+    expect(unknownEffort.recommendedPolicy?.autoRoute?.targetTier).toBe("flagship");
+
+    // 2. Unknown variant model receives variantOverride via runtime offeredVariants + supportsModelVariants.
+    const unknownVariant = await postDecide(worker, env, {
+      driverKind: "geminiAgent",
+      model: "gemini-3-pro",
+      autoRoute: true,
+      offeredVariants: ["low", "medium", "high"],
+      supportsModelVariants: true,
+    });
+    expect(unknownVariant.recommendedPolicy?.variantOverride).toBe("high");
+
+    // 3. Case-insensitive + namespaced + +priority fallback hits policy.models when runtime omits capabilities.
+    const normalizedHit = await postDecide(worker, env, {
+      driverKind: "codex",
+      model: "openai/GPT-4.1+priority",
+      autoRoute: true,
+    });
+    expect(normalizedHit.recommendedPolicy?.effortOverride).toBe("high");
+    expect(normalizedHit.recommendedPolicy?.autoRoute?.targetTier).toBe("balanced");
   });
 });
