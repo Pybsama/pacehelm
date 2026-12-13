@@ -134,7 +134,7 @@ pacegate/
 │   │   ├── session-lifecycle.ts   # HTTP route & lifecycle coordinator factory
 │   │   ├── host-adapter.ts        # Clean createPaceGateHost / createHarnessHost wrapper
 │   │   └── index.ts
-│   └── react-ui/                  # Drop-in React lifecycle widgets & i18n (en / zh)
+│   └── react-ui/                  # Drop-in React lifecycle widgets & i18n (en / zh-Hans / zh-Hant)
 │       ├── ClarifyingBadge.tsx    # Read-only planning badge, auto-route pill & skip control
 │       ├── IsolatedTaskCard.tsx   # Cross-engine progress formatter, L1/L2 report & sign-off actions
 │       ├── HarnessModelMenuRow.tsx# Per-bot Smart Orchestration switch

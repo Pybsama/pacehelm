@@ -15,6 +15,7 @@
   "isolated.abandon": "放弃执行",
   "isolated.accept": "确认验收并收口",
   "isolated.reverify": "重新验收",
+  "isolated.dismiss": "关闭",
   "isolated.expand": "展开进度",
   "isolated.collapse": "收起进度",
   "isolated.replyHint": "直接在当前对话回复即可补充细节并继续。",

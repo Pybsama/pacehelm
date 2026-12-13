@@ -83,7 +83,17 @@ export {
   updateLifecycleToggles,
 } from "./api";
 export { HarnessModelMenuRow, PaceGateModelMenuRow } from "./HarnessModelMenuRow";
-export { tLifecycle, useLifecycleLocale } from "./i18n";
+export {
+  activeLifecycleLocale,
+  LIFECYCLE_LOCALE_PACKS,
+  normalizeLifecycleLocale,
+  SUPPORTED_LIFECYCLE_LOCALES,
+  tLifecycle,
+  useLifecycleLocale,
+  type LifecycleLocale,
+  type LifecycleLocaleKey,
+  type LifecycleLocalePack,
+} from "./i18n";
 export {
   getFeatureEvalAssignment,
   getFeatureEvalRegistration,

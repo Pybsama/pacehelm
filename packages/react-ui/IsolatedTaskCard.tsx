@@ -17,7 +17,7 @@ import {
 import type { IsolatedTaskCardState, VerificationCheckItem } from "../shared/contracts";
 import { abandonIsolatedTask, acceptIsolatedTask, reverifyIsolatedTask, stopIsolatedTask } from "./api";
 import { FeatureEvalTrigger } from "./FeatureEvalTrigger";
-import { tLifecycle, useLifecycleLocale } from "./i18n";
+import { activeLifecycleLocale, tLifecycle, useLifecycleLocale } from "./i18n";
 import { setThreadLifecycleSnapshot, useThreadLifecycle } from "./state";
 
 function statusLabel(task: IsolatedTaskCardState): string {
@@ -103,6 +103,10 @@ function unwrapShellCommand(trimmed: string): string | null {
   return RAW_COMMAND_RE.test(trimmed) ? trimmed : null;
 }
 
+function stepSeparator(): string {
+  return activeLifecycleLocale() === "en" ? ": " : "：";
+}
+
 /** Converts verbose multi-provider (Codex, Antigravity, Grok, Claude) step strings into short localized summaries. */
 export function formatIsolatedStep(raw: string): string {
   const trimmed = raw.trim();
@@ -116,7 +120,7 @@ export function formatIsolatedStep(raw: string): string {
       return tLifecycle("isolated.step.notes");
     }
     const base = filePath.split(/[\\/]/).filter(Boolean).pop();
-    return base ? `${tLifecycle("isolated.step.edit")}：${base}` : tLifecycle("isolated.step.edit");
+    return base ? `${tLifecycle("isolated.step.edit")}${stepSeparator()}${base}` : tLifecycle("isolated.step.edit");
   }
 
   if (/^(?:write|edit|edit_file|write_file|apply_patch|patch_file)$/i.test(trimmed)) {
@@ -175,7 +179,7 @@ export function formatIsolatedStep(raw: string): string {
   }
   const normalized = cmd.replace(/\s+/g, " ").trim();
   const clipped = normalized.length > 40 ? `${normalized.slice(0, 40)}…` : normalized;
-  return `${tLifecycle("isolated.step.shell")}：${clipped}`;
+  return `${tLifecycle("isolated.step.shell")}${stepSeparator()}${clipped}`;
 }
 
 export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId: string }) {
@@ -259,6 +263,7 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
           onClick={() => setUserExpanded((prev) => !(prev ?? autoExpandForReport))}
           data-testid="isolated-task-toggle"
           aria-expanded={expanded}
+          title={expanded ? tLifecycle("isolated.collapse") : tLifecycle("isolated.expand")}
           className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left font-medium text-ink hover:text-accent"
         >
           {expanded ? <ChevronDown size={14} className="shrink-0" /> : <ChevronRight size={14} className="shrink-0" />}
@@ -377,7 +382,7 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
             <button
               type="button"
               onClick={() => setDismissedAt(task.updatedAt)}
-              aria-label="Dismiss"
+              aria-label={tLifecycle("isolated.dismiss")}
               className="rounded p-0.5 text-ink-secondary hover:text-ink"
             >
               <X size={12} />
