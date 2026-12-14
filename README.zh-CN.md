@@ -1,0 +1,308 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/pacegate-logo-dark.svg">
+  <img src="assets/pacegate-logo-light.svg" alt="PaceGate" width="360"/>
+</picture>
+
+<p>面向有状态 AI Agent 的开源、缓存友好型<strong>生命周期与自适应算力调度底座</strong>。</p>
+
+<p>
+  <a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+<p>
+  <a href="#快速开始">快速开始</a> |
+  <a href="#工作原理">工作原理</a> |
+  <a href="#最新动态">最新动态</a> |
+  <a href="#研究基础与论文引用说明">研究与论文引用</a> |
+  <a href="#演进路线图">路线图</a> |
+  <a href="#参与贡献">参与贡献</a>
+</p>
+
+[![CI](https://github.com/vincent-lxc/pacegate/actions/workflows/ci.yml/badge.svg)](https://github.com/vincent-lxc/pacegate/actions/workflows/ci.yml)
+![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933?logo=node.js&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-Runtime-3178C6?logo=typescript&logoColor=white)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
+</div>
+
+---
+
+## 关于 PaceGate
+
+**尊重 Agent 会话状态的缓存友好型算力路由。**
+
+`PaceGate` 在多轮编程与工具调用 Agent 宿主的**每一轮外部**包裹一层生命周期与路由控制面——将确定性本地信号、只读规划护栏、临时隔离执行 Worker、信号驱动的自适应验收闭环与 **Prompt-Cache 安全的双轴算力分配器** 结合在一起。
+
+宿主应用继续保有自己的 Agent 运行时、工具集、凭据、工作区管理与界面；`PaceGate` 负责协调会话阶段流转（`direct`、`clarifying`、`executing_isolated`、`verifying`、`awaiting_fix`、`awaiting_acceptance`）、推理强度与模型档位策略，以及脱敏后的评估与遥测采集。
+
+通过确定性的第 0 层本地规则（可选搭配本地或宿主自有模型判定），`PaceGate` **无需任何外部云服务即可 100% 本地运行**；也可以按需接入可选的 [`cloud/`](cloud/) Cloudflare Worker，启用边缘 AI 判定、KV 热更新策略包与每日遥测聚合。
+
+| 维度 | 传统无状态路由器 | 接入 PaceGate 后 |
+| --- | --- | --- |
+| **Prompt KV-Cache** | 会话中途切换模型会破坏供应商前缀缓存，迫使整段上下文重建。 | 会话内部保持主模型逐字节不变（仅调节 `effort` / `variant`），只在干净的会话边界切换模型档位。 |
+| **工作区副作用** | 简单“级联重试”会在工具已修改文件或启动后台任务后盲目整轮重跑。 | 先在只读规划阶段收敛模糊目标，将写盘修改隔离到临时 Worker，优先在原地返工修复。 |
+| **工作类型差异** | 调研设计、多方协调或授权等待与代码构建混用同一套触发阈值和报错规则。 | 按 `executionKind`（`workspace_build`、`research_or_audit`、`interactive_or_coordination`）分流，协调类留主会话，区分人工决策等待与硬失败。 |
+| **算力与思考平衡** | 一味压低 token 消耗会损伤高难度多步推理（导致 `underthinking`）。 | 内置 `OptimalThinkingBench` 指标（$\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$、$F_1^{\text{otb}}$、`Gain@Std`），并将基础设施故障（`infraFailed`）与 `underthinking` 严格区分。 |
+
+---
+
+## 快速开始
+
+### 运行零云端交互示例
+
+环境要求：**Node.js `>= 22`** 与 **`pnpm`**（无需 API Key 或云端账号）：
+
+```bash
+pnpm install
+pnpm example
+```
+
+[`examples/minimal-agent/demo.ts`](examples/minimal-agent/demo.ts) 会完整演示一条生命周期链路：模糊需求进入只读澄清 -> 旁路提问退出澄清但保留 `planAnchor` -> 确认方案后在干净边界拉起升级档位的隔离 Worker -> 确定性 L1 验收检查 -> 调用 `evaluateOptimalThinking()` 计算 $\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$、$F_1^{\text{otb}}$ 与 `Gain@Std`。注意：`demo.ts` 中的离线评估部分使用的是**合成示范样本（synthetic sample records）**，仅用于展示计算逻辑，并非线上基准评测数据。
+
+### 运行全量检查与测试
+
+```bash
+pnpm check
+```
+
+依次执行 `oxlint --deny-warnings`、TypeScript 类型检查（`tsconfig.server.json`、`tsconfig.ui.json` 与 `@pacegate/cloud`）、Vitest 测试套件（`tests/` 与 `cloud/test/`）以及独立示例。
+
+### 接入你自己的 Agent Host
+
+实现 [`HarnessHostAdapter`](packages/shared/contracts.ts) 契约，并用 [`createPaceGateHost`](packages/core/host-adapter.ts) 包裹每轮调度入口：
+
+```ts
+import { createPaceGateHost } from "pacegate/core";
+
+const { lifecycle, routeHandler } = createPaceGateHost({
+  dataDir: "./.pacegate-data",
+  adapter, // 实现 HarnessHostAdapter（可选实现 isWorkerAlive 以支持重启自愈）
+  botIdForMainThread: (threadId) => threadToBot.get(threadId),
+  runTurn: (botId, threadId, text, policy) => myAgent.runTurn({ botId, threadId, text, policy }),
+  readBody,
+  json,
+  pass: PASS_SYMBOL,
+  mayChat: (auth, botId) => authz.canChat(auth, botId),
+  isOwnerOrAdmin: (auth) => authz.isOwnerOrAdmin(auth),
+});
+
+// 每次处理用户消息前调用：
+const outcome = await lifecycle.beforeUserTurn({ botId, threadId, text });
+if (outcome.kind === "handled_by_worker") {
+  return; // 已由隔离 Worker 接管执行与 L1/L2 验收
+}
+
+// 宿主侧在当前回合需要落实以下约束：
+// 1. 若 outcome.planReadOnly 为 true，通过宿主沙箱或工具白名单强制只读
+// 2. 将 outcome.volatileInstruction 注入易变提示层（保持系统稳定前缀逐字节不变以保护 KV-Cache）
+// 3. 应用 outcome.policy（effortOverride / variantOverride；modelOverride 仅在干净边界生效）
+await myAgent.runTurn({
+  botId,
+  threadId,
+  text,
+  planReadOnly: outcome.planReadOnly,
+  volatileInstruction: outcome.volatileInstruction,
+  policy: outcome.policy,
+});
+```
+
+### 可选边缘 Worker（`cloud/`）
+
+如需将分类判定、热策略下发与每日遥测聚合部署到 Cloudflare Workers，可参考 [`cloud/wrangler.example.jsonc`](cloud/wrangler.example.jsonc) 并通过 [`createPaceGateCloudWorker`](cloud/src/worker.ts) 暴露 `/v1/harness/decide`、`/v1/harness/capabilities`、`/v1/harness/telemetry` 等端点。
+
+---
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    U["用户输入 + 工作区状态"] --> L0["Layer 0 本地信号 (中英文规则)"]
+    L0 -->|寒暄 / 确认 / 斜杠指令| Engine["SessionLifecycleEngine + ExecutionKind 路由"]
+    L0 -->|模糊需求 / 多步任务| Decider["可选 Edge / 本地 / 自有引擎判定器"]
+    Decider --> Eval["信号-决策策略评估器"]
+    PolicyCfg["热更新策略包 (JSON / KV)"] --> Eval
+    Eval --> Engine
+    Engine --> Turn["TurnExecutionPolicy { planReadOnly, modelOverride, effortOverride, variantOverride }"]
+    Turn --> Host["HarnessHostAdapter (宿主运行时与工具)"]
+    Host --> Verify["L0 / L1 / L2 验证与人工决策门禁"]
+    Verify -->|Telemetry| OTB["OptimalThinkingBench 评估器 (AUC_OAC, Score_ut, F1_otb)"]
+```
+
+### 有状态生命周期与工作类型分流
+
+- **兼顾已有项目的只读规划**：宽泛未细化的请求会进入 `clarifying`，并通过易变层指令限制只读（`buildClarifyingProtocol`），不改动系统稳定前缀。面对已有代码仓库时允许有针对性的只读查看、同时禁止改写文件；面对确认空白目录时则阻止无意义探测命令；无关旁路提问可退出澄清并保留既有 `planAnchor`。
+- **工作类型路由（`executionKind`）**：将请求区分为 `workspace_build`、`research_or_audit` 与 `interactive_or_coordination`。团队协调、巡检通知与授权等待默认留在主会话（`direct`），而重度多步调研/设计/审计任务可按高推理档位进入隔离执行并关闭强制改盘要求（`requireDiff = false`）。
+- **干净的 Brief 交接与重启自愈**：`buildExecutionBrief` 保留长任务原文（8,000 字符内完整保留），在缺少已确认 `planAnchor` 时不再误将上一条助手寒暄或通报塞入 `Confirmed Plan`；支持中英文短接续识别（如「继续」「好的」「continue」）与中文方案锚点匹配；宿主重启后可通过 `adapter.isWorkerAlive` 自动将僵死 Worker 转为 `stopped` 并解锁主会话。
+
+### Prompt-Cache 安全的双轴算力分配
+
+- **轴 A — 会话内推理强度与变体微调**：在活跃会话内保持主模型标识固定以保护供应商 KV 前缀缓存，依据估算的 `taskDifficulty` 动态调节 `effort`（`none` 至 `max`）或 `variant`（若用户已锁定推理强度 `pinnedEffort` 则尊重用户设置）。
+- **轴 B — 跨边界模型分档切换**：仅在干净会话边界（临时隔离 Worker 或 `auto_fresh` 新建会话）按 `fast` / `balanced` / `flagship` 档位切换同系或配置的候选模型，支持动态运行时模型列表、能力透传与自动厂商/档位推断（[`packages/shared/policy-eval.ts`](packages/shared/policy-eval.ts)）。
+
+### 自适应验证与最优思考评估
+
+- **收敛后的分级验证与人工门禁**：
+  - **L0（`none`）**：问候、问答与协调通知跳过验证。
+  - **L1（`checkpoint`）**：执行异步多仓 Git 基线比对（忽略 `.worktrees` 与任务前既有脏文件）、语法 AST 校验（`node --check`、HTML/ESM `<script>`、JSON、Python）与 HTML 本地资源检查；正文顺带提及但未在工作区命中的路径降级为非阻塞 `warn`，识别到 Worker 正在等待用户授权或拍板时跳过无改动判退。
+  - **L2（`full_signoff`）**：基于真实代码差异与摘录执行只读独立需求审计，并在 `awaiting_acceptance` 挂起等待用户签收或原地返工。
+- **准确遥测与 OptimalThinkingBench**：在 [`cloud/src/telemetry.ts`](cloud/src/telemetry.ts) 中把 `verified_pass` 与 `accepted` 计入 `completed` 并记录 `passed`、`accepted`、`rework`、由 `startedAt` 起算的真实耗时、保留数值型 `*Tokens` 统计，并将基础设施异常（`infraFailed`）与推理不足（`underthinking`）拆开统计（[`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts)）。
+
+<details>
+<summary>仓库目录结构</summary>
+
+```text
+pacegate/
+├── assets/pacegate-logo-{light,dark}.svg   # 明暗双主题 SVG 标识
+├── packages/
+│   ├── shared/                             # 零运行期依赖的 Zod 契约、策略与评估模块
+│   │   ├── contracts.ts                    # 阶段状态、决策结构、HarnessHostAdapter 与脱敏工具
+│   │   ├── policy-schema.ts                # HarnessPolicyBundle、ExecutionKind、FailureKind 与遥测契约
+│   │   ├── default-policy.ts               # 通用多厂商默认策略基线
+│   │   ├── policy-eval.ts                  # 双轴分配、动态模型路由与厂商/档位推断
+│   │   ├── thinking-eval.ts                # AUC_OAC、Score_ut、F1_otb、Gain@Std 与在线打标
+│   │   └── wire.ts                         # 边缘判定器 HTTP/RPC 协议校验
+│   ├── core/                               # Node >= 22 编排核心（兼容 erasableSyntaxOnly）
+│   │   ├── layer0-signals.ts               # 确定性中英文启发式信号与验证等级判定
+│   │   ├── readonly-policy.ts              # 易变层只读协议、Execution Brief 与验收标准抽取
+│   │   ├── routing-selector.ts             # 基于策略包的 TurnExecutionPolicy 解析
+│   │   ├── judge-client.ts                 # 多层判定器（Layer 0 -> Edge -> Local -> 自有引擎）
+│   │   ├── verification-engine.ts          # 异步多仓 Git 基线、L1 确定性检查与 L2 审计
+│   │   ├── lifecycle-engine.ts             # 完整状态机（澄清 / 隔离 / 验证 / 签收 / 压缩）
+│   │   ├── state-store.ts                  # 原子 JSON 持久化与过期 Worker 清理
+│   │   ├── eval-client.ts                  # 脱敏评估反馈采集客户端
+│   │   ├── session-lifecycle.ts            # 生命周期 HTTP 路由与协调器工厂
+│   │   └── host-adapter.ts                 # createPaceGateHost / createHarnessHost 封装
+│   └── react-ui/                           # React UI 组件与 Tier-1 三语包（en / zh-Hans / zh-Hant）
+│       ├── ClarifyingBadge.tsx             # 只读规划徽标、自动路由提示与跳过控制
+│       ├── IsolatedTaskCard.tsx            # 隔离任务进度、L1/L2 验收报告与签收/返工操作
+│       ├── AutoFreshActions.tsx            # 自动重开上下文横幅与一键恢复历史
+│       ├── HarnessModelMenuRow.tsx         # 单 Bot 智能编排开关
+│       ├── FeatureEvalModal.tsx            # 按评分分档快捷标签的脱敏反馈弹窗
+│       └── locales/{en,zh-Hans,zh-Hant}.json
+├── cloud/                                  # 可选 Cloudflare Worker (@pacegate/cloud)
+│   ├── wrangler.example.jsonc              # 模板配置（Workers AI + KV 策略与遥测）
+│   └── src/                                # createPaceGateCloudWorker、判定器、策略与遥测
+├── examples/minimal-agent/                 # 零云端依赖的独立演示脚本
+└── tests/                                  # Core、Shared、UI 与回归测试套件
+```
+
+</details>
+
+---
+
+## 最新动态
+
+- `[2026/12/14]` **主干与 PR 自动 CI 检查**（[PR #1](https://github.com/vincent-lxc/pacegate/pull/1)）—— 新增 GitHub Actions 工作流，在每次推送 `main` 与提交 PR 时自动运行 `pnpm check`（含 `oxlint`、`tsc`、core 与 cloud 测试以及独立 demo）。
+- `[2026/12/14]` **遥测区分基础设施故障与思考不足**（[PR #7](https://github.com/vincent-lxc/pacegate/pull/7)）—— 引入可选 `failureKind`（`infra` / `quality`）与 `infraFailed` 分桶计数，避免网络断流或供应商故障污染 `underthinking` 校准数据。
+- `[2026/12/13]` **动态模型路由与能力透传加固**（[PR #6](https://github.com/vincent-lxc/pacegate/pull/6)）—— 强化动态运行目录透传及跨厂商模型的自动厂商/档位推断。
+- `[2026/12/13]` **三语 UI 对齐与分档评估标签**（[PR #5](https://github.com/vincent-lxc/pacegate/pull/5)）—— 补齐繁体中文（`zh-Hant`）形成 `en` / `zh-Hans` / `zh-Hant` 三语对齐与 locale 规范化，并按 `good` / `bad` / `suggestion` 分开展示快捷反馈标签。
+- `[2026/12/11]` **工作类型分流、收敛阻塞与多仓差异检测**（[PR #4](https://github.com/vincent-lxc/pacegate/pull/4)）—— 新增 `executionKind` 分流、将未命中的正文路径告警降级为非阻塞提示、保留长任务 Brief、新增异步多仓 Git 基线、支持宿主辅助死卡自愈、修复中文短句接续与保留数字型 token 统计。
+
+<details>
+<summary>更早更新记录</summary>
+
+- `[2026/12/11]` **孤立子任务中断清理与并发串行锁**（[PR #3](https://github.com/vincent-lxc/pacegate/pull/3)）—— 加固 `beforeUserTurn` 会话级串行锁、父会话中断清理与宿主 API。
+- `[2026/12/11]` **已有项目只读规划与 Git 基线**（[PR #2](https://github.com/vincent-lxc/pacegate/pull/2)）—— 区分已有代码仓库与空工作区，放开规划期只读探查，并在执行前记录 Git HEAD / 脏文件基线。
+- `[2026/12/10]` **首个开源版本（`v0.1`）** —— 以 Apache-2.0 协议发布 `packages/shared`、`packages/core`、`packages/react-ui`、可选 `@pacegate/cloud` Worker 与零云端演示。
+
+</details>
+
+---
+
+## 研究基础与论文引用说明
+
+PaceGate 的路由策略、验证升级机制与评测体系建立在以下四篇公开发表或预印本论文之上。说明边界如下：
+
+- **成果归属**：各论文中的基准测试成绩与实证结论均归属于原作者及其特定实验设置，不代表 PaceGate 当前版本自身的实测性能宣称。
+- **代码对应关系**：下表逐一标明每篇论文在 PaceGate 中属于 **「代码直接实现」**、**「面向有状态 Agent 改造的架构模式」** 还是 **「演进路线图规划」**。
+
+| 参考论文 | 核心思想 | 在 PaceGate 中的落地状态 | 源码与路线图对应位置 |
+| --- | --- | --- | --- |
+| **RouteLLM** — Ong 等（ICLR 2025，[`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)） | 利用偏好数据学习弱/强模型路由，在成本与回答质量间取得平衡。 | **研究启发 + 路线图规划（`v0.4–v1.0`）** | 当前 `v0.1` 通过策略规则在干净会话边界执行分档切换（[`policy-eval.ts`](packages/shared/policy-eval.ts)），并由 [`telemetry.ts`](cloud/src/telemetry.ts) 持续积累用户签收/返工结果，为后续基于偏好数据训练边际收益路由器提供基础。 |
+| **FrugalGPT** — Chen, Zaharia, & Zou（Stanford，[`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)） | 小模型回答后经评分门控，仅在质量不足时级联升级到大模型。 | **面向有状态 Agent 改造（L1/L2 原地返工已实现；跨档级联在 `v0.3`）** | 由于整轮重跑会破坏工具副作用与文件改动，PaceGate 将质量门控改造为隔离工作区内的 `L1`/`L2` 原地验证与增量返工（[`verification-engine.ts`](packages/core/verification-engine.ts)、[`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)），并在 `v0.3` 规划跨档位接力。 |
+| **LLMRouterBench** — Li 等（Findings of ACL 2026，[`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)） | 面向多模型、多路由基线的统一评测框架与相对基线增益衡量。 | **部分实现（`Gain@Std` 已实现；多厂商基准套件在 `v0.2`）** | [`thinking-eval.ts`](packages/shared/thinking-eval.ts) 的 `evaluateOptimalThinking()` 已实现相对固定单模型基线的完成度增益与成本变化计算（`gainOverBaseline`、`costDeltaPct`）；覆盖多轮编码/规划/验收的自动化基准测试套件规划于 `v0.2`。 |
+| **OptimalThinkingBench** — Aggarwal 等（Meta FAIR & CMU，[`arXiv:2508.13141`](https://arxiv.org/abs/2508.13141)） | 联合衡量简单任务的过度思考（overthinking）与复杂任务的推理不足（underthinking），防止“省 token 却做错难题”。 | **已直接实现（离线评估器 + 在线遥测打标）** | [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts) 直接实现了 $\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$ 与协调平均指标 $F_1^{\text{otb}}$（`evaluateOptimalThinking`），并在在线遥测中通过 `classifyThinkingBalance` 打标且排除基础设施故障（`infraFailed`）。 |
+
+如果您的研究或工程系统使用了 PaceGate 或其中的评测指标，请同时引用 PaceGate 与对应的基础研究论文（参见 [引用方式](#引用方式)）。
+
+---
+
+## 演进路线图
+
+- **`v0.1`（当前）**：有状态生命周期状态机、`executionKind` 工作类型分流、缓存安全的双轴算力分配、L0/L1/L2 自适应验收与收敛阻塞、三语 React 生命周期组件（`en` / `zh-Hans` / `zh-Hant`）、零云端本地模式 + 可选 Cloudflare Worker、`OptimalThinkingBench` 离线评估器，以及区分 `infraFailed` 的在线遥测。
+- **`v0.2`**：基于在线遥测自动校准过思考/欠思考阈值，并补充可复现的多厂商编码/规划/验收 Agent 基准套件（对齐 `LLMRouterBench` 协议）。
+- **`v0.3`**：**有状态级联（Stateful Cascade）**（面向编程 Agent 改造的 FrugalGPT）—— 当 `fast`/`balanced` Worker 在 L1/L2 失败后，基于工作区实际改动与剩余缺口干净地升级接力至 `flagship` 档位，不丢失既有工作成果。
+- **`v0.4 – v1.0`**：**边际收益偏好路由器（Marginal-Gain Preference Router）**（RouteLLM），基于真实签收与返工结果训练，提供成本-质量权衡参数（`alpha`）及常见 Agent 运行时的标准适配器。
+
+---
+
+## 参与贡献
+
+欢迎提交 Issue 与 Pull Request！请先阅读 **[CONTRIBUTING.md](CONTRIBUTING.md)** 了解开发环境搭建、架构约束（保持 `packages/shared/` 零运行期依赖、兼容 Node `>= 22` 的 `erasableSyntaxOnly` 模式）以及 PR 门禁要求（提交前需保证 `pnpm check` 零警告零错误通过）。
+
+---
+
+## 引用方式
+
+如果 PaceGate 对您的研究或工程项目有所帮助，欢迎使用以下 BibTeX 引用：
+
+```bibtex
+@misc{pacegate2026,
+  title={PaceGate: Cache-Safe Session Lifecycle and Adaptive Compute Harness for Stateful AI Agents},
+  author={PaceGate Contributors},
+  year={2026},
+  howpublished={\url{https://github.com/vincent-lxc/pacegate}}
+}
+```
+
+<details>
+<summary>四篇参考基础论文的 BibTeX</summary>
+
+```bibtex
+@inproceedings{ong2025routellm,
+  title={RouteLLM: Learning to Route LLMs with Preference Data},
+  author={Ong, Isaac and Almahairi, Amjad and Wu, Vincent and Chiang, Wei-Lin and Wu, Tianhao and Gonzalez, Joseph E. and Kadous, M. Waleed and Stoica, Ion},
+  booktitle={International Conference on Learning Representations (ICLR)},
+  year={2025},
+  url={https://arxiv.org/abs/2406.18665}
+}
+
+@article{chen2023frugalgpt,
+  title={FrugalGPT: How to Use Large Language Models While Reducing Cost and Improving Performance},
+  author={Chen, Lingjiao and Zaharia, Matei and Zou, James},
+  journal={arXiv preprint arXiv:2305.05176},
+  year={2023},
+  url={https://arxiv.org/abs/2305.05176}
+}
+
+@inproceedings{li2026llmrouterbench,
+  title={{LLMR}outer{B}ench: A Massive Benchmark and Unified Framework for {LLM} Routing},
+  author={Li, Hao and Zhang, Yiqun and Guo, Zhaoyan and Wang, Chenxu and Tang, Shengji and Zhang, Qiaosheng and Chen, Yang and Qi, Biqing and Ye, Peng and Bai, Lei and Wang, Zhen and Hu, Shuyue},
+  booktitle={Findings of the Association for Computational Linguistics: ACL 2026},
+  month={jul},
+  year={2026},
+  address={San Diego, California, United States},
+  publisher={Association for Computational Linguistics},
+  pages={37733--37754},
+  doi={10.18653/v1/2026.findings-acl.1881},
+  url={https://aclanthology.org/2026.findings-acl.1881/}
+}
+
+@article{aggarwal2025optimalthinkingbench,
+  title={OptimalThinkingBench: Evaluating Over and Underthinking in LLMs},
+  author={Aggarwal, Pranjal and Kim, Seungone and Lanchantin, Jack and Welleck, Sean and Weston, Jason and Kulikov, Ilia and Saha, Swarnadeep},
+  journal={arXiv preprint arXiv:2508.13141},
+  year={2025},
+  url={https://arxiv.org/abs/2508.13141}
+}
+```
+
+</details>
+
+---
+
+## 开源协议
+
+本项目基于 Apache-2.0 协议开源 — 详见 [LICENSE](LICENSE)。
