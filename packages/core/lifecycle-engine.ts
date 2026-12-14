@@ -2,6 +2,7 @@ import {
   DEFAULT_LIFECYCLE_THRESHOLDS,
   type AutoFreshBannerMeta,
   type ExecutionKind,
+  type FailureKind,
   type HarnessTelemetryEvent,
   type HarnessThreadRuntimeContext,
   type IsolatedTaskCardState,
@@ -854,6 +855,7 @@ export class SessionLifecycleEngine {
       ...(routeModel ? { routeModel } : {}),
       ...(routeEffort ? { routeEffort } : {}),
       ...(routeTier ? { routeTier } : {}),
+      ...(decision.taskDifficulty ? { taskDifficulty: decision.taskDifficulty } : {}),
       updatedAt: params.now,
     };
     this.deps.store.patchThread(threadId, {
@@ -1012,6 +1014,7 @@ export class SessionLifecycleEngine {
     mainThreadId: string;
     snap: ThreadLifecycleSnapshot;
     outcome: HarnessTelemetryEvent["outcome"];
+    failureKind?: FailureKind;
     phase?: LifecyclePhase;
     action?: SessionLifecycleDecision["action"];
     now: number;
@@ -1041,10 +1044,12 @@ export class SessionLifecycleEngine {
     if (card.brief.startsWith("[Isolated Execution Brief — Existing Project Workspace]")) {
       hasExistingProject = true;
     }
+    const difficulty = card.taskDifficulty ?? params.snap.lastDecision?.taskDifficulty;
     const thinkingBalance = classifyThinkingBalance({
-      difficulty: params.snap.lastDecision?.taskDifficulty,
+      difficulty,
       phase: params.phase ?? "executing_isolated",
       outcome: params.outcome,
+      ...(params.failureKind ? { failureKind: params.failureKind } : {}),
       outputTokens: totalOut,
       durationMs,
       reworkCount,
@@ -1059,8 +1064,9 @@ export class SessionLifecycleEngine {
       ...(card.routeEffort ? { effort: card.routeEffort } : {}),
       phase: params.phase ?? "executing_isolated",
       action: params.action ?? params.snap.lastDecision?.action ?? "spawn_isolated",
-      ...(params.snap.lastDecision?.taskDifficulty ? { difficulty: params.snap.lastDecision.taskDifficulty } : {}),
+      ...(difficulty ? { difficulty } : {}),
       outcome: params.outcome,
+      ...(params.failureKind ? { failureKind: params.failureKind } : {}),
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(cacheHitRatio !== undefined ? { cacheHitRatio } : {}),
       ...(typeof totalIn === "number" && Number.isFinite(totalIn)
@@ -1410,6 +1416,7 @@ export class SessionLifecycleEngine {
       mainThreadId,
       snap: failedSnap,
       outcome: "failed",
+      failureKind: "quality",
       phase: "verifying",
       action: "verify_rework",
       now: doneNow,
@@ -2330,6 +2337,7 @@ export class SessionLifecycleEngine {
       mainThreadId,
       snap: parentSnap,
       outcome: wasStoppedByUser ? "stopped" : "failed",
+      ...(wasStoppedByUser ? {} : { failureKind: "infra" as const }),
       now,
     });
   }

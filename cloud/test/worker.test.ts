@@ -370,6 +370,7 @@ describe("pacegate-cloud Worker", () => {
       stopped: 0,
       abandoned: 0,
       failed: 1,
+      infraFailed: 0,
       overthinking: 0,
       underthinking: 0,
       totalDurationMs: 6_000,
@@ -497,5 +498,55 @@ describe("pacegate-cloud Worker", () => {
     });
     expect(normalizedHit.recommendedPolicy?.effortOverride).toBe("high");
     expect(normalizedHit.recommendedPolicy?.autoRoute?.targetTier).toBe("balanced");
+  });
+
+  it("tracks infraFailed separately from quality/legacy failures without counting infra failures as underthinking", async () => {
+    const kv = mockKvStore(POLICIES_NONE);
+    const worker = createPaceGateCloudWorker();
+    const env = { HARNESS_POLICY_KV: kv } as unknown as Env;
+
+    const sendTelemetry = async (payload: Record<string, unknown>) => {
+      const res = await worker.fetch(
+        new Request("https://internal/v1/harness/telemetry", {
+          method: "POST",
+          headers: { "x-harness-user-id": "usr_infra", "content-type": "application/json" },
+          body: JSON.stringify({
+            schemaVersion: 1,
+            at: 1796709600001,
+            policyVersion: "pacegate-default-v1",
+            driverKind: "codex",
+            model: "gpt-4.1",
+            effort: "low",
+            action: "spawn_isolated",
+            difficulty: "standard",
+            outcome: "failed",
+            durationMs: 1200,
+            ...payload,
+          }),
+        }),
+        env,
+      );
+      expect(res.status).toBe(202);
+    };
+
+    await sendTelemetry({ phase: "executing_isolated", failureKind: "infra", thinkingBalance: "unknown" });
+    await sendTelemetry({ phase: "verifying", failureKind: "quality", thinkingBalance: "underthinking" });
+    await sendTelemetry({ phase: "verifying" });
+
+    const bucket = await kv.get("harness:telemetry:2026-12-08:codex:gpt-4.1:low", "json");
+    expect(bucket).toEqual({
+      total: 3,
+      completed: 0,
+      passed: 0,
+      accepted: 0,
+      rework: 0,
+      stopped: 0,
+      abandoned: 0,
+      failed: 3,
+      infraFailed: 1,
+      overthinking: 0,
+      underthinking: 1,
+      totalDurationMs: 3_600,
+    });
   });
 });

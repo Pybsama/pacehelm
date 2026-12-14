@@ -14,6 +14,7 @@ export {
   EFFORT_LEVELS,
   EXECUTION_KINDS,
   EngineGuardrailSchema,
+  FAILURE_KINDS,
   HarnessPolicyBundleSchema,
   HarnessTelemetryEventSchema,
   MODEL_TIERS,
@@ -29,6 +30,7 @@ export type {
   DifficultyEffortRule,
   EngineGuardrail,
   ExecutionKind,
+  FailureKind,
   HarnessEffortLevel,
   HarnessPolicyBundle,
   HarnessTelemetryEvent,
@@ -204,6 +206,7 @@ export interface IsolatedTaskCardState {
   routeModel?: string;
   routeEffort?: string;
   routeTier?: string;
+  taskDifficulty?: TaskDifficulty;
   updatedAt: number;
 }
 

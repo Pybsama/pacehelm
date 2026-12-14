@@ -29,8 +29,11 @@ export type ModelTier = (typeof MODEL_TIERS)[number];
 export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type HarnessEffortLevel = (typeof EFFORT_LEVELS)[number];
 
-export const THINKING_BALANCES = ["optimal", "overthinking", "underthinking"] as const;
+export const THINKING_BALANCES = ["optimal", "overthinking", "underthinking", "unknown"] as const;
 export type ThinkingBalance = (typeof THINKING_BALANCES)[number];
+
+export const FAILURE_KINDS = ["infra", "quality"] as const;
+export type FailureKind = (typeof FAILURE_KINDS)[number];
 
 export const ModelTierProfileSchema = z.object({
   id: z.string().min(1).max(160),
@@ -138,6 +141,7 @@ export const HarnessTelemetryEventSchema = z.strictObject({
     "accepted",
     "rejected_rework",
   ]),
+  failureKind: z.enum(FAILURE_KINDS).optional(),
   durationMs: z.number().nonnegative().optional(),
   cacheHitRatio: z.number().min(0).max(1).optional(),
   inputTokens: z.number().int().nonnegative().optional(),

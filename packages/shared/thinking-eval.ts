@@ -1,4 +1,4 @@
-import type { TaskDifficulty, ThinkingBalance } from "./policy-schema.ts";
+import type { FailureKind, TaskDifficulty, ThinkingBalance } from "./policy-schema.ts";
 
 export const DEFAULT_OVERTHINKING_BUDGETS = [300, 600, 1200, 2500, 5000] as const;
 
@@ -171,17 +171,28 @@ export function evaluateOptimalThinking(
 
 /**
  * Deterministic zero-LLM online classifier tagging lifecycle telemetry outcomes as
- * optimal, overthinking, or underthinking for threshold calibration.
+ * optimal, overthinking, underthinking, or unknown (for infrastructure/execution failures)
+ * for threshold calibration.
  */
 export function classifyThinkingBalance(input: {
   difficulty?: TaskDifficulty;
   phase?: string;
   outcome?: string;
+  failureKind?: FailureKind;
   outputTokens?: number;
   durationMs?: number;
   reworkCount?: number;
   hasExistingProject?: boolean;
 }): ThinkingBalance {
+  const isInfraFailure =
+    input.failureKind === "infra" ||
+    (input.failureKind === undefined &&
+      input.outcome === "failed" &&
+      input.phase === "executing_isolated");
+  if (isInfraFailure) {
+    return "unknown";
+  }
+
   const isLightweightTier = input.difficulty === "trivial" || input.difficulty === "standard";
   const failedOrReworked =
     input.outcome === "failed" ||

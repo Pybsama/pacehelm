@@ -667,4 +667,139 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
       outputTokens: 500,
     });
   });
+
+  it("emits failureKind=infra with thinkingBalance=unknown on worker stream failure, and failureKind=quality with underthinking on verification failure", async () => {
+    const dir = makeTempDir();
+    const workspaceDir = makeTempDir();
+    const store = new SessionLifecycleStore(dir);
+    let clock = 2_000_000;
+    const telemetryEvents: Array<Record<string, unknown>> = [];
+
+    const judge = new SessionLifecycleJudgeClient({
+      gatewayBaseUrl: () => "https://edge.example.com/v1",
+      gatewayToken: () => "pg_tok_1234567890",
+      now: () => clock,
+      fetchImpl: async (url, init) => {
+        const target = String(url);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+        if (target.endsWith("/harness/capabilities")) {
+          return new Response(JSON.stringify({ available: true, provider: "workersai", model: "edge-decider" }), {
+            status: 200,
+          });
+        }
+        if (target.endsWith("/harness/decide")) {
+          return new Response(
+            JSON.stringify({
+              answers: {
+                intentClarity: { choice: "clear_actionable", probabilities: { clear_actionable: 0.94 } },
+                topicShift: { noul: 0.02 },
+                needsIsolatedExec: { noul: 0.92 },
+                taskDifficulty: { choice: "standard", probabilities: { standard: 0.9 } },
+                executionKind: { choice: "workspace_build", probabilities: { workspace_build: 0.92 } },
+                verificationTier: { choice: "checkpoint", probabilities: { checkpoint: 0.9 } },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (target.endsWith("/harness/telemetry") && body) {
+          telemetryEvents.push(body);
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      },
+    });
+    await judge.refreshCapabilities(true);
+    judge.setPolicyForTests({
+      ...DEFAULT_HARNESS_POLICY,
+      verification: {
+        ...DEFAULT_HARNESS_POLICY.verification!,
+        checkpointMaxAutoFixRounds: 0,
+      },
+    });
+
+    let workerSeq = 0;
+    const engine = new SessionLifecycleEngine({
+      store,
+      judge,
+      now: () => clock,
+      getRecentExchanges: () => [
+        { role: "user", text: "之前讨论的配置文件调整" },
+        { role: "assistant", text: "好的，请说明具体需求。" },
+      ],
+      getContextUsagePct: () => ({ pct: 20, tokens: 12_000, instanceId: "openai" }),
+      getThreadRuntime: () => ({
+        driverKind: "codex",
+        model: "gpt-4.1",
+        place: "cloud",
+        contextPct: 20,
+        cacheStats: { input: 2_000, cachedInput: 1_000, output: 150 },
+      }),
+      getWorkspaceDir: () => workspaceDir,
+      hasWorkspaceDiff: () => false,
+      startFresh: () => null,
+      spawnEphemeralWorker: async ({ onWorkerCreated }) => {
+        workerSeq += 1;
+        const workerId = `w-fail-${workerSeq}`;
+        onWorkerCreated?.(workerId);
+        return { workerThreadId: workerId };
+      },
+      sendToWorker: async () => true,
+      deleteWorkerTask: () => {},
+      appendMainNotice: () => {},
+      scheduleWarmCompact: () => {},
+      interruptWorker: async () => {},
+      replayWithPriorContext: async () => {},
+      broadcastState: () => {},
+    });
+
+    // Path A: Worker runtime / stream failure must NOT count as underthinking.
+    const infraRun = await engine.beforeUserTurn({
+      botId: "b1",
+      threadId: "t-infra-fail",
+      text: "帮我调整 config.json 的重连参数",
+    });
+    expect(infraRun.kind).toBe("handled_by_worker");
+    clock += 3_000;
+    await engine.afterTurn({
+      botId: "b1",
+      threadId: infraRun.workerThreadId!,
+      ok: false,
+      stopped: false,
+      replyText: "",
+      errorText: "Stream ended before completion",
+    });
+    await vi.waitFor(() => expect(telemetryEvents).toHaveLength(1));
+    expect(telemetryEvents[0]).toMatchObject({
+      outcome: "failed",
+      phase: "executing_isolated",
+      difficulty: "standard",
+      failureKind: "infra",
+      thinkingBalance: "unknown",
+    });
+    expect(telemetryEvents[0]?.thinkingBalance).not.toBe("underthinking");
+
+    // Path B: Verification failure on standard difficulty still marks failureKind=quality and underthinking.
+    const qualityRun = await engine.beforeUserTurn({
+      botId: "b1",
+      threadId: "t-quality-fail",
+      text: "帮我新增一个工具函数并加上测试",
+    });
+    expect(qualityRun.kind).toBe("handled_by_worker");
+    clock += 4_000;
+    await engine.afterTurn({
+      botId: "b1",
+      threadId: qualityRun.workerThreadId!,
+      ok: true,
+      stopped: false,
+      replyText: "Done.",
+    });
+    await vi.waitFor(() => expect(telemetryEvents).toHaveLength(2));
+    expect(telemetryEvents[1]).toMatchObject({
+      outcome: "failed",
+      phase: "verifying",
+      difficulty: "standard",
+      failureKind: "quality",
+      thinkingBalance: "underthinking",
+    });
+  });
 });

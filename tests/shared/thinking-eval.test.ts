@@ -206,4 +206,66 @@ describe("OptimalThinkingBench & LLMRouterBench evaluator", () => {
       }),
     ).toBe("overthinking");
   });
+
+  it("classifies infrastructure/execution failures as unknown without polluting underthinking or overthinking", () => {
+    expect(
+      classifyThinkingBalance({
+        difficulty: "standard",
+        phase: "executing_isolated",
+        outcome: "failed",
+        failureKind: "infra",
+        outputTokens: 120,
+        durationMs: 4_000,
+      }),
+    ).toBe("unknown");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "trivial",
+        phase: "clarifying",
+        outcome: "failed",
+        failureKind: "infra",
+        outputTokens: 3_000,
+        durationMs: 60_000,
+        reworkCount: 1,
+      }),
+    ).toBe("unknown");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "standard",
+        phase: "executing_isolated",
+        outcome: "failed",
+        outputTokens: 120,
+      }),
+    ).toBe("unknown");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "standard",
+        phase: "verifying",
+        outcome: "failed",
+        failureKind: "quality",
+        outputTokens: 300,
+      }),
+    ).toBe("underthinking");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "trivial",
+        phase: "verifying",
+        outcome: "failed",
+      }),
+    ).toBe("underthinking");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "complex",
+        phase: "verifying",
+        outcome: "failed",
+        failureKind: "quality",
+        outputTokens: 900,
+      }),
+    ).toBe("optimal");
+  });
 });
