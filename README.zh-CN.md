@@ -12,9 +12,9 @@
 </p>
 
 <p>
+  <a href="#关于-pacegate">关于与目标</a> |
   <a href="#快速开始">快速开始</a> |
   <a href="#工作原理">工作原理</a> |
-  <a href="#最新动态">最新动态</a> |
   <a href="#研究基础与论文引用说明">研究与论文引用</a> |
   <a href="#演进路线图">路线图</a> |
   <a href="#参与贡献">参与贡献</a>
@@ -31,13 +31,18 @@
 
 ## 关于 PaceGate
 
-**尊重 Agent 会话状态的缓存友好型算力路由。**
+**为有状态 AI Agent 提供缓存安全、不损质量的自适应算力路由与结构化生命周期控制。**
 
-`PaceGate` 在多轮编程与工具调用 Agent 宿主的**每一轮外部**包裹一层生命周期与路由控制面——将确定性本地信号、只读规划护栏、临时隔离执行 Worker、信号驱动的自适应验收闭环与 **Prompt-Cache 安全的双轴算力分配器** 结合在一起。
+现有的大多数 LLM 路由器面向的是无状态单轮问答：在多轮会话中直接切换模型会破坏供应商 Prompt KV-Cache，盲目级联重试会与文件修改和工具副作用冲突，单纯压低 token 消耗又会损伤复杂多步推理。`PaceGate` 在多轮编程与工具调用 Agent 宿主的**每一轮外部**包裹一层生命周期与路由控制面——宿主继续保有自己的运行时、工具集、凭据、工作区管理与界面，而由 PaceGate 统一负责规划护栏、隔离执行、算力调度与验收闭环。
 
-宿主应用继续保有自己的 Agent 运行时、工具集、凭据、工作区管理与界面；`PaceGate` 负责协调会话阶段流转（`direct`、`clarifying`、`executing_isolated`、`verifying`、`awaiting_fix`、`awaiting_acceptance`）、推理强度与模型档位策略，以及脱敏后的评估与遥测采集。
+### 项目目标
 
-通过确定性的第 0 层本地规则（可选搭配本地或宿主自有模型判定），`PaceGate` **无需任何外部云服务即可 100% 本地运行**；也可以按需接入可选的 [`cloud/`](cloud/) Cloudflare Worker，启用边缘 AI 判定、KV 热更新策略包与每日遥测聚合。
+PaceGate 的核心目标，是让有状态、多轮工具调用的 AI Agent 自动在**完成质量、推理成本、响应速度与工作区安全**之间达到最优平衡：
+
+- **控成本而不损复杂任务质量**：根据任务难度与工作类型（`executionKind`）动态匹配推理强度与模型档位——避免在简单问答、寒暄与流程协调上过度思考（`overthinking`），同时为复杂多步工程任务保留足够算力，防止欠思考（`underthinking`）。
+- **在保护 Prompt KV-Cache 的前提下路由**：会话内保持主模型与稳定系统前缀逐字节不变，只在干净会话边界（临时隔离 Worker 或新开会话）执行模型档位升级。
+- **保护工作区，让有副作用的执行可收敛、可验收**：宽泛目标先在只读规划阶段澄清再动文件，多步构建隔离在临时 Worker 中执行，并用基于工作区差异的 L1/L2 验证、人工决策门禁和原地增量返工替代盲目整轮重跑。
+- **提供开源、宿主无关、可量化的工程底座**：支持**零外部云依赖 100% 本地运行**（亦可按需接入可选的 [`cloud/`](cloud/) Cloudflare Worker 开启边缘判定、KV 热更新策略与每日遥测），不绑定特定 Agent 框架或单一模型厂商，并通过内置的 `OptimalThinkingBench` 指标持续量化与校准路由策略。
 
 | 维度 | 传统无状态路由器 | 接入 PaceGate 后 |
 | --- | --- | --- |
@@ -187,25 +192,6 @@ pacegate/
 ├── examples/minimal-agent/                 # 零云端依赖的独立演示脚本
 └── tests/                                  # Core、Shared、UI 与回归测试套件
 ```
-
-</details>
-
----
-
-## 最新动态
-
-- `[2026/12/14]` **主干与 PR 自动 CI 检查**（[PR #1](https://github.com/vincent-lxc/pacegate/pull/1)）—— 新增 GitHub Actions 工作流，在每次推送 `main` 与提交 PR 时自动运行 `pnpm check`（含 `oxlint`、`tsc`、core 与 cloud 测试以及独立 demo）。
-- `[2026/12/14]` **遥测区分基础设施故障与思考不足**（[PR #7](https://github.com/vincent-lxc/pacegate/pull/7)）—— 引入可选 `failureKind`（`infra` / `quality`）与 `infraFailed` 分桶计数，避免网络断流或供应商故障污染 `underthinking` 校准数据。
-- `[2026/12/13]` **动态模型路由与能力透传加固**（[PR #6](https://github.com/vincent-lxc/pacegate/pull/6)）—— 强化动态运行目录透传及跨厂商模型的自动厂商/档位推断。
-- `[2026/12/13]` **三语 UI 对齐与分档评估标签**（[PR #5](https://github.com/vincent-lxc/pacegate/pull/5)）—— 补齐繁体中文（`zh-Hant`）形成 `en` / `zh-Hans` / `zh-Hant` 三语对齐与 locale 规范化，并按 `good` / `bad` / `suggestion` 分开展示快捷反馈标签。
-- `[2026/12/11]` **工作类型分流、收敛阻塞与多仓差异检测**（[PR #4](https://github.com/vincent-lxc/pacegate/pull/4)）—— 新增 `executionKind` 分流、将未命中的正文路径告警降级为非阻塞提示、保留长任务 Brief、新增异步多仓 Git 基线、支持宿主辅助死卡自愈、修复中文短句接续与保留数字型 token 统计。
-
-<details>
-<summary>更早更新记录</summary>
-
-- `[2026/12/11]` **孤立子任务中断清理与并发串行锁**（[PR #3](https://github.com/vincent-lxc/pacegate/pull/3)）—— 加固 `beforeUserTurn` 会话级串行锁、父会话中断清理与宿主 API。
-- `[2026/12/11]` **已有项目只读规划与 Git 基线**（[PR #2](https://github.com/vincent-lxc/pacegate/pull/2)）—— 区分已有代码仓库与空工作区，放开规划期只读探查，并在执行前记录 Git HEAD / 脏文件基线。
-- `[2026/12/10]` **首个开源版本（`v0.1`）** —— 以 Apache-2.0 协议发布 `packages/shared`、`packages/core`、`packages/react-ui`、可选 `@pacegate/cloud` Worker 与零云端演示。
 
 </details>
 

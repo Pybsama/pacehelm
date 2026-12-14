@@ -12,9 +12,9 @@
 </p>
 
 <p>
+  <a href="#about">About</a> |
   <a href="#getting-started">Getting Started</a> |
   <a href="#how-it-works">How It Works</a> |
-  <a href="#latest-news">Latest News</a> |
   <a href="#research-foundation--citations">Research &amp; Citations</a> |
   <a href="#roadmap">Roadmap</a> |
   <a href="#contributing">Contributing</a>
@@ -31,13 +31,18 @@
 
 ## About
 
-**Cache-safe compute routing that respects agent state.**
+**Bring cache-safe, quality-preserving compute routing and structured lifecycle control to stateful AI agents.**
 
-`PaceGate` wraps multi-turn coding and tool-using agent hosts **outside each turn** — combining deterministic local heuristics, read-only planning guardrails, ephemeral isolated execution workers, signal-driven verification loops, and a **Prompt-Cache-Safe Dual-Axis Allocator**.
+Most LLM routers assume stateless, single-turn Q&A: swapping models mid-thread invalidates provider Prompt KV-Caches, blind cascade retries collide with file edits and tool side effects, and naive token cutting degrades complex multi-step reasoning. `PaceGate` wraps multi-turn coding and tool-using agent hosts **outside each turn** — your host keeps its own runtime, tools, credentials, workspace management, and UI, while PaceGate governs planning guardrails, isolated execution, compute allocation, and verification.
 
-Your host keeps its agent runtime, tools, credentials, workspace management, and UI. `PaceGate` coordinates lifecycle phases (`direct`, `clarifying`, `executing_isolated`, `verifying`, `awaiting_fix`, `awaiting_acceptance`), reasoning and model-tier policies, and redacted evaluation telemetry.
+### Project Goals
 
-It runs **100% locally with zero external cloud dependencies** via deterministic Layer 0 rules (plus optional local or host-engine classification), or connects to the optional [`cloud/`](cloud/) Cloudflare Worker for edge inference, KV hot-policy updates, and daily telemetry buckets.
+PaceGate's overarching goal is to help stateful AI agents automatically reach the **optimal balance across task completion quality, compute cost, latency, and workspace safety**:
+
+- **Cut wasted compute without hurting hard tasks**: Match reasoning effort and model tier to task difficulty and workload type (`executionKind`) — avoiding overthinking on trivial lookups, greetings, and coordination while reserving deeper reasoning for complex multi-step work.
+- **Route without breaking Prompt KV-Caches**: Keep the primary model and stable system prefix byte-fixed inside active threads, and perform model-tier upgrades only at cache-clean boundaries (ephemeral isolated workers or fresh sessions).
+- **Keep stateful workspaces clean and verifiable**: Converge underspecified goals in read-only planning before writing files, isolate multi-step builds in ephemeral workers, and replace blind full-prompt retries with grounded L1/L2 verification, human-decision gates, and targeted in-place rework.
+- **Provide an open, host-agnostic, measurable foundation**: Run **100% locally with zero external cloud dependencies** (or connect to the optional [`cloud/`](cloud/) Cloudflare Worker for edge inference, KV hot-policy updates, and daily telemetry), stay decoupled from any single runtime or model vendor, and evaluate routing policies empirically with `OptimalThinkingBench` metrics.
 
 | Dimension | Stateless routers today | With PaceGate |
 | --- | --- | --- |
@@ -187,25 +192,6 @@ pacegate/
 ├── examples/minimal-agent/                 # Zero-cloud standalone lifecycle & eval demo
 └── tests/                                  # Core, shared, UI & regression Vitest suites
 ```
-
-</details>
-
----
-
-## Latest News
-
-- `[2026/12/14]` **CI Workflow on Main & PRs** ([PR #1](https://github.com/vincent-lxc/pacegate/pull/1)) — Added GitHub Actions checks running `pnpm check` (`oxlint`, `tsc`, core & cloud Vitest, standalone demo) on every push to `main` and pull request.
-- `[2026/12/14]` **Infrastructure Failure Separation in Telemetry** ([PR #7](https://github.com/vincent-lxc/pacegate/pull/7)) — Distinguished runtime/infrastructure errors (`failureKind: "infra"`, `infraFailed` KV counters) from quality failures so transport drops no longer skew `underthinking` metrics.
-- `[2026/12/13]` **Dynamic Model Routing & Capability Passthrough** ([PR #6](https://github.com/vincent-lxc/pacegate/pull/6)) — Hardened dynamic runtime catalog passthrough and automatic vendor/tier inference across heterogeneous providers.
-- `[2026/12/13]` **Trilingual React UI & Locale Normalization** ([PR #5](https://github.com/vincent-lxc/pacegate/pull/5)) — Completed Traditional Chinese (`zh-Hant`) alongside `en` and `zh-Hans`, normalized locale tags, and separated eval quick tags by rating (`good` / `bad` / `suggestion`).
-- `[2026/12/11]` **Workload Profiles, Narrowed Blocking & Multi-Repo Diffing** ([PR #4](https://github.com/vincent-lxc/pacegate/pull/4)) — Added `executionKind` routing, non-blocking prose-path warnings, async multi-repo git baseline diffs, host-assisted dead-worker recovery, Chinese follow-up matching, and numeric token-stat preservation.
-
-<details>
-<summary>Earlier updates</summary>
-
-- `[2026/12/11]` **Isolated Worker Interruption & Concurrency Hardening** ([PR #3](https://github.com/vincent-lxc/pacegate/pull/3)) — Added per-thread `beforeUserTurn` locking, clean parent interruption teardown, and host adapter APIs.
-- `[2026/12/11]` **Existing-Project Read-Only Planning & Git Baselines** ([PR #2](https://github.com/vincent-lxc/pacegate/pull/2)) — Added brownfield workspace probing, targeted read-only inspection during planning, and git HEAD/dirty baselines for L1 verification.
-- `[2026/12/10]` **Initial Open-Source Release (`v0.1`)** — Published `packages/shared`, `packages/core`, `packages/react-ui`, optional `@pacegate/cloud` worker, and zero-cloud demo under Apache-2.0.
 
 </details>
 
