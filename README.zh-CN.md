@@ -39,6 +39,7 @@
 
 PaceGate 的核心目标，是让有状态、多轮工具调用的 AI Agent 自动在**完成质量、推理成本、响应速度与工作区安全**之间达到最优平衡：
 
+- **提高共享额度下的团队完成量**。比较每次额度恢复前正确完成的任务数，优先保障关键工作。当前支持离线回放，在线预留仍在规划中。
 - **控成本而不损复杂任务质量**：根据任务难度与工作类型（`executionKind`）动态匹配推理强度与模型档位——避免在简单问答、寒暄与流程协调上过度思考（`overthinking`），同时为复杂多步工程任务保留足够算力，防止欠思考（`underthinking`）。
 - **在保护 Prompt KV-Cache 的前提下路由**：会话内保持主模型与稳定系统前缀逐字节不变，只在干净会话边界（临时隔离 Worker 或新开会话）执行模型档位升级。
 - **保护工作区，让有副作用的执行可收敛、可验收**：宽泛目标先在只读规划阶段澄清再动文件，多步构建隔离在临时 Worker 中执行，并用基于工作区差异的 L1/L2 验证、人工决策门禁和原地增量返工替代盲目整轮重跑。
@@ -49,7 +50,7 @@ PaceGate 的核心目标，是让有状态、多轮工具调用的 AI Agent 自�
 | **Prompt KV-Cache** | 会话中途切换模型会破坏供应商前缀缓存，迫使整段上下文重建。 | 会话内部保持主模型逐字节不变（仅调节 `effort` / `variant`），只在干净的会话边界切换模型档位。 |
 | **工作区副作用** | 简单“级联重试”会在工具已修改文件或启动后台任务后盲目整轮重跑。 | 先在只读规划阶段收敛模糊目标，将写盘修改隔离到临时 Worker，优先在原地返工修复。 |
 | **工作类型差异** | 调研设计、多方协调或授权等待与代码构建混用同一套触发阈值和报错规则。 | 按 `executionKind`（`workspace_build`、`research_or_audit`、`interactive_or_coordination`）分流，协调类留主会话，区分人工决策等待与硬失败。 |
-| **算力与思考平衡** | 一味压低 token 消耗会损伤高难度多步推理（导致 `underthinking`）。 | 内置 `OptimalThinkingBench` 指标（$\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$、$F_1^{\text{otb}}$、`Gain@Std`），并将基础设施故障（`infraFailed`）与 `underthinking` 严格区分。 |
+| **算力与思考平衡** | 一味压低 token 消耗会损伤高难度多步推理（导致 `underthinking`）。 | 内置 `OptimalThinkingBench` 指标（$\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$、$F_1^{\text{otb}}$、`gainOverBaseline`），并将基础设施故障（`infraFailed`）与 `underthinking` 严格区分。 |
 
 ---
 
@@ -64,7 +65,14 @@ pnpm install
 pnpm example
 ```
 
-[`examples/minimal-agent/demo.ts`](examples/minimal-agent/demo.ts) 会完整演示一条生命周期链路：模糊需求进入只读澄清 -> 旁路提问退出澄清但保留 `planAnchor` -> 确认方案后在干净边界拉起升级档位的隔离 Worker -> 确定性 L1 验收检查 -> 调用 `evaluateOptimalThinking()` 计算 $\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$、$F_1^{\text{otb}}$ 与 `Gain@Std`。注意：`demo.ts` 中的离线评估部分使用的是**合成示范样本（synthetic sample records）**，仅用于展示计算逻辑，并非线上基准评测数据。
+[`examples/minimal-agent/demo.ts`](examples/minimal-agent/demo.ts) 会完整演示一条生命周期链路：模糊需求进入只读澄清 -> 旁路提问退出澄清但保留 `planAnchor` -> 确认方案后在干净边界拉起升级档位的隔离 Worker -> 确定性 L1 验收检查 -> 调用 `evaluateOptimalThinking()` 计算 $\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$、$F_1^{\text{otb}}$ 与 `gainOverBaseline`。注意：`demo.ts` 中的离线评估部分使用的是**合成示范样本（synthetic sample records）**，仅用于展示计算逻辑，并非线上基准评测数据。
+
+### 离线回放共享额度
+
+安装后运行 `pnpm replay`。[合成示例](examples/minimal-agent/replay.ts) 在相同任务到达顺序下比较固定模型、按成员分配、轮询、耗尽后切换、按难度选择五种策略。受阻任务计入未成功任务。示例不调用厂商，也不切换在线模型。
+
+- **额度回放**。[replayQuota](packages/shared/routing-benchmark.ts) 接收额度快照与按毫秒排序的请求。每个资源池用整数计量，全部固定窗口都有足够余额才扣减。恢复时刻先补满再分配，同一时刻按输入顺序处理。受阻返回 `null`，不排队。暂不模拟滑动窗口或并发预留。
+- **准确率评估**。以固定模型顺序提供完整的布尔结果矩阵。无额度约束的评测对各数据集等权平均。Gain@R 和 Gain@B 先逐数据集计算策略准确率除以基线准确率再减一。R 取均匀随机的期望，B 取全局最佳单模型。Gap@O 对一减去策略与逐任务理想准确率之比取平均。分母为零时对应指标返回 `null`。原有 `gainOverBaseline` 保留完成率绝对差值语义。
 
 ### 运行全量检查与测试
 
@@ -166,7 +174,7 @@ pacegate/
 │   │   ├── policy-schema.ts                # HarnessPolicyBundle、ExecutionKind、FailureKind 与遥测契约
 │   │   ├── default-policy.ts               # 通用多厂商默认策略基线
 │   │   ├── policy-eval.ts                  # 双轴分配、动态模型路由与厂商/档位推断
-│   │   ├── thinking-eval.ts                # AUC_OAC、Score_ut、F1_otb、Gain@Std 与在线打标
+│   │   ├── thinking-eval.ts                # AUC_OAC、Score_ut、F1_otb、gainOverBaseline 与在线打标
 │   │   └── wire.ts                         # 边缘判定器 HTTP/RPC 协议校验
 │   ├── core/                               # Node >= 22 编排核心（兼容 erasableSyntaxOnly）
 │   │   ├── layer0-signals.ts               # 确定性中英文启发式信号与验证等级判定
@@ -199,7 +207,7 @@ pacegate/
 
 ## 研究基础与论文引用说明
 
-PaceGate 的路由策略、验证升级机制与评测体系建立在以下四篇公开发表或预印本论文之上。说明边界如下：
+PaceGate 的路由策略、验证升级机制与评测体系建立在以下五篇公开发表或预印本论文之上。说明边界如下：
 
 - **成果归属**：各论文中的基准测试成绩与实证结论均归属于原作者及其特定实验设置，不代表 PaceGate 当前版本自身的实测性能宣称。
 - **代码对应关系**：下表逐一标明每篇论文在 PaceGate 中属于 **「代码直接实现」**、**「面向有状态 Agent 改造的架构模式」** 还是 **「演进路线图规划」**。
@@ -208,7 +216,8 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下四�
 | --- | --- | --- | --- |
 | **RouteLLM** — Ong 等（ICLR 2025，[`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)） | 利用偏好数据学习弱/强模型路由，在成本与回答质量间取得平衡。 | **研究启发 + 路线图规划（`v0.4–v1.0`）** | 当前 `v0.1` 通过策略规则在干净会话边界执行分档切换（[`policy-eval.ts`](packages/shared/policy-eval.ts)），并由 [`telemetry.ts`](cloud/src/telemetry.ts) 持续积累用户签收/返工结果，为后续基于偏好数据训练边际收益路由器提供基础。 |
 | **FrugalGPT** — Chen, Zaharia, & Zou（Stanford，[`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)） | 小模型回答后经评分门控，仅在质量不足时级联升级到大模型。 | **面向有状态 Agent 改造（L1/L2 原地返工已实现；跨档级联在 `v0.3`）** | 由于整轮重跑会破坏工具副作用与文件改动，PaceGate 将质量门控改造为隔离工作区内的 `L1`/`L2` 原地验证与增量返工（[`verification-engine.ts`](packages/core/verification-engine.ts)、[`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)），并在 `v0.3` 规划跨档位接力。 |
-| **LLMRouterBench** — Li 等（Findings of ACL 2026，[`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)） | 面向多模型、多路由基线的统一评测框架与相对基线增益衡量。 | **部分实现（`Gain@Std` 已实现；多厂商基准套件在 `v0.2`）** | [`thinking-eval.ts`](packages/shared/thinking-eval.ts) 的 `evaluateOptimalThinking()` 已实现相对固定单模型基线的完成度增益与成本变化计算（`gainOverBaseline`、`costDeltaPct`）；覆盖多轮编码/规划/验收的自动化基准测试套件规划于 `v0.2`。 |
+| **LLMRouterBench** — Li 等（Findings of ACL 2026，[`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)） | 跨数据集比较路由准确率。 | 离线准确率指标 | [benchmarkRouting](packages/shared/routing-benchmark.ts) 按第 3.4 节计算准确率比值，随机基线取期望。成本曲线仍待实现。 |
+| **[Adaptive LLM Routing under Budget Constraints](https://arxiv.org/abs/2508.21141)** — Panda et al. (2025) | 上下文多臂老虎机与在线预算分配。 | 研究方向 | 共享周期窗口是本项目的模拟扩展，尚未启用在线学习。 |
 | **OptimalThinkingBench** — Aggarwal 等（Meta FAIR & CMU，[`arXiv:2508.13141`](https://arxiv.org/abs/2508.13141)） | 联合衡量简单任务的过度思考（overthinking）与复杂任务的推理不足（underthinking），防止“省 token 却做错难题”。 | **已直接实现（离线评估器 + 在线遥测打标）** | [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts) 直接实现了 $\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$ 与协调平均指标 $F_1^{\text{otb}}$（`evaluateOptimalThinking`），并在在线遥测中通过 `classifyThinkingBalance` 打标且排除基础设施故障（`infraFailed`）。 |
 
 如果您的研究或工程系统使用了 PaceGate 或其中的评测指标，请同时引用 PaceGate 与对应的基础研究论文（参见 [引用方式](#引用方式)）。
@@ -218,9 +227,9 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下四�
 ## 演进路线图
 
 - **`v0.1`（当前）**：有状态生命周期状态机、`executionKind` 工作类型分流、缓存安全的双轴算力分配、L0/L1/L2 自适应验收与收敛阻塞、三语 React 生命周期组件（`en` / `zh-Hans` / `zh-Hant`）、零云端本地模式 + 可选 Cloudflare Worker、`OptimalThinkingBench` 离线评估器，以及区分 `infraFailed` 的在线遥测。
-- **`v0.2`**：基于在线遥测自动校准过思考/欠思考阈值，并补充可复现的多厂商编码/规划/验收 Agent 基准套件（对齐 `LLMRouterBench` 协议）。
-- **`v0.3`**：**有状态级联（Stateful Cascade）**（面向编程 Agent 改造的 FrugalGPT）—— 当 `fast`/`balanced` Worker 在 L1/L2 失败后，基于工作区实际改动与剩余缺口干净地升级接力至 `flagship` 档位，不丢失既有工作成果。
-- **`v0.4 – v1.0`**：**边际收益偏好路由器（Marginal-Gain Preference Router）**（RouteLLM），基于真实签收与返工结果训练，提供成本-质量权衡参数（`alpha`）及常见 Agent 运行时的标准适配器。
+- **`v0.2`（开发中）** 已提供离线回放与准确率基线，待补充多厂商实测数据和阈值校准。
+- **`v0.3`** 计划在安全切换边界按额度分流，预留关键任务预算。 **有状态级联（Stateful Cascade）**（面向编程 Agent 改造的 FrugalGPT）—— 当 `fast`/`balanced` Worker 在 L1/L2 失败后，基于工作区实际改动与剩余缺口干净地升级接力至 `flagship` 档位，不丢失既有工作成果。
+- **`v0.4–v1.0`** 多智能体联合调度，从验收结果学习任务偏好，评估上下文多臂老虎机。
 
 ---
 
@@ -244,9 +253,17 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下四�
 ```
 
 <details>
-<summary>四篇参考基础论文的 BibTeX</summary>
+<summary>五篇参考基础论文的 BibTeX</summary>
 
 ```bibtex
+@misc{panda2025adaptive,
+  title={Adaptive LLM Routing under Budget Constraints},
+  author={Panda, Pranoy and Magazine, Raghav and Devaguptapu, Chaitanya and Takemori, Sho and Sharma, Vishal},
+  year={2025},
+  eprint={2508.21141},
+  archivePrefix={arXiv}
+}
+
 @inproceedings{ong2025routellm,
   title={RouteLLM: Learning to Route LLMs with Preference Data},
   author={Ong, Isaac and Almahairi, Amjad and Wu, Vincent and Chiang, Wei-Lin and Wu, Tianhao and Gonzalez, Joseph E. and Kadous, M. Waleed and Stoica, Ion},

@@ -21,8 +21,9 @@
     "test": "pnpm test:core && pnpm test:cloud",
     "test:core": "vitest run --config vitest.config.ts",
     "test:cloud": "pnpm --filter @pacegate/cloud test",
+    "replay": "node examples/minimal-agent/replay.ts",
     "example": "node examples/minimal-agent/demo.ts",
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm example"
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm example && pnpm replay"
   },
   "dependencies": {
     "zod": "4.6.7"

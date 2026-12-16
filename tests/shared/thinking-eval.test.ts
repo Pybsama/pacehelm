@@ -7,7 +7,7 @@ import {
 } from "../../packages/shared/thinking-eval.ts";
 
 describe("OptimalThinkingBench & LLMRouterBench evaluator", () => {
-  it("computes AUC_OAC, Score_ut, F1_otb, Gain@Std, and cost delta across budgets", () => {
+  it("computes AUC_OAC, Score_ut, F1_otb, absolute completion delta, and cost delta across budgets", () => {
     const samples: ThinkingEvalSample[] = [
       {
         id: "r1",

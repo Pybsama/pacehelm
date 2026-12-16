@@ -11,7 +11,7 @@ export interface ThinkingEvalSample {
   totalTokens?: number;
   costUsd?: number;
   durationMs?: number;
-  /** Baseline fixed-model completion in [0, 1] for Gain@Std computation. */
+  /** Baseline fixed-model completion in [0, 1] for absolute completion delta computation. */
   baselineCompletion?: number;
   baselineCostUsd?: number;
   /** True when a simple/direct prompt falsely triggered read-only clarifying or isolated execution. */
@@ -37,7 +37,7 @@ export interface ThinkingEvalSummary {
   /** Harmonic mean of aucOac and scoreUt (OptimalThinkingBench F1_otb). */
   f1Otb: number;
   avgCompletion: number;
-  /** Mean completion gain relative to baseline single-model configuration (Gain@Std). */
+  /** Mean completion gain relative to baseline single-model configuration (absolute completion delta). */
   gainOverBaseline: number | null;
   /** Percentage delta in total USD cost vs baselineCostUsd when baseline costs are provided. */
   costDeltaPct: number | null;
@@ -57,7 +57,7 @@ function round4(value: number): number {
 /**
  * Evaluates agent routing outcomes jointly against overthinking (wasted reasoning tokens
  * or false orchestration on simple tasks) and underthinking (quality loss on hard tasks),
- * producing AUC_OAC, Score_ut, F1_otb, and Gain@Std.
+ * producing AUC_OAC, Score_ut, F1_otb, and absolute completion delta.
  */
 export function evaluateOptimalThinking(
   samples: readonly ThinkingEvalSample[],

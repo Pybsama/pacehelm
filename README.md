@@ -39,6 +39,7 @@ Most LLM routers assume stateless, single-turn Q&A: swapping models mid-thread i
 
 PaceGate's overarching goal is to help stateful AI agents automatically reach the **optimal balance across task completion quality, compute cost, latency, and workspace safety**:
 
+- **Keep teams working within shared quotas**. Compare how many tasks finish correctly before each reset, while protecting critical work. Offline replay is available today. Live reservations are planned.
 - **Cut wasted compute without hurting hard tasks**: Match reasoning effort and model tier to task difficulty and workload type (`executionKind`) — avoiding overthinking on trivial lookups, greetings, and coordination while reserving deeper reasoning for complex multi-step work.
 - **Route without breaking Prompt KV-Caches**: Keep the primary model and stable system prefix byte-fixed inside active threads, and perform model-tier upgrades only at cache-clean boundaries (ephemeral isolated workers or fresh sessions).
 - **Keep stateful workspaces clean and verifiable**: Converge underspecified goals in read-only planning before writing files, isolate multi-step builds in ephemeral workers, and replace blind full-prompt retries with grounded L1/L2 verification, human-decision gates, and targeted in-place rework.
@@ -49,7 +50,7 @@ PaceGate's overarching goal is to help stateful AI agents automatically reach th
 | **Prompt KV-Cache** | Swapping models mid-thread invalidates provider prefix caches and forces costly context rebuilds. | Keeps the primary model byte-fixed intra-thread (scaling `effort` / `variant`) and switches model tiers only at clean session boundaries. |
 | **Workspace Side Effects** | Naive cascade retries re-run prompts blindly even after tools modify files or spawn background jobs. | Confirms underspecified goals in read-only planning, isolates edits in ephemeral workers, and drives in-place rework before escalating. |
 | **Workload Diversity** | Research, coordination or approval waits, and coding builds share the same triggers and failure rules. | Routes by `executionKind` (`workspace_build`, `research_or_audit`, `interactive_or_coordination`), keeps coordination in the main thread, and distinguishes human-input waits from hard build failures. |
-| **Compute Balance** | Optimizing solely for token savings degrades hard multi-step reasoning (`underthinking`). | Ships `OptimalThinkingBench` metrics ($\text{AUC}_{\text{OAC}}$, $\text{Score}_{\text{ut}}$, $F_1^{\text{otb}}$, `Gain@Std`) and separates infrastructure drops (`infraFailed`) from `underthinking`. |
+| **Compute Balance** | Optimizing solely for token savings degrades hard multi-step reasoning (`underthinking`). | Ships `OptimalThinkingBench` metrics ($\text{AUC}_{\text{OAC}}$, $\text{Score}_{\text{ut}}$, $F_1^{\text{otb}}$, `gainOverBaseline`) and separates infrastructure drops (`infraFailed`) from `underthinking`. |
 
 ---
 
@@ -64,7 +65,14 @@ pnpm install
 pnpm example
 ```
 
-[`examples/minimal-agent/demo.ts`](examples/minimal-agent/demo.ts) walks through an end-to-end lifecycle run: read-only clarifying -> side question preserving `planAnchor` -> confirmation spawning an isolated worker upgraded at a clean boundary -> deterministic L1 verification -> computing $\text{AUC}_{\text{OAC}}$, $\text{Score}_{\text{ut}}$, $F_1^{\text{otb}}$, and `Gain@Std` via `evaluateOptimalThinking()`. Note that the offline evaluation block in `demo.ts` uses **synthetic sample records** for demonstration rather than live benchmark measurements.
+[`examples/minimal-agent/demo.ts`](examples/minimal-agent/demo.ts) walks through an end-to-end lifecycle run: read-only clarifying -> side question preserving `planAnchor` -> confirmation spawning an isolated worker upgraded at a clean boundary -> deterministic L1 verification -> computing $\text{AUC}_{\text{OAC}}$, $\text{Score}_{\text{ut}}$, $F_1^{\text{otb}}$, and `gainOverBaseline` via `evaluateOptimalThinking()`. Note that the offline evaluation block in `demo.ts` uses **synthetic sample records** for demonstration rather than live benchmark measurements.
+
+### Replay a shared quota offline
+
+Run `pnpm replay` after installation. The [synthetic example](examples/minimal-agent/replay.ts) compares fixed, per-agent, round-robin, fallback and difficulty policies on identical arrivals. Blocked requests count as unsuccessful. No provider calls or live model changes occur.
+
+- **Replay**. [replayQuota](packages/shared/routing-benchmark.ts) takes a snapshot and ordered requests in milliseconds. Each pool uses integer units. Every fixed window must cover the charge. At reset the full capacity is available before admission. Ties follow input order. A blocked request returns `null` without queuing. Sliding limits and concurrent reservations are out of scope.
+- **Accuracy**. Supply a complete boolean outcome matrix in consistent model order. The unconstrained benchmark averages datasets equally. Gain@R and Gain@B average selected accuracy divided by baseline accuracy minus one per dataset. R uses uniform expected accuracy and B uses one global best model. Gap@O averages one minus the ratio to per-task oracle accuracy. A zero denominator makes the metric `null`. The older `gainOverBaseline` remains an absolute completion difference.
 
 ### Run checks & tests
 
@@ -166,7 +174,7 @@ pacegate/
 │   │   ├── policy-schema.ts                # HarnessPolicyBundle, ExecutionKind, FailureKind, Telemetry
 │   │   ├── default-policy.ts               # Generic multi-vendor baseline policy bundle
 │   │   ├── policy-eval.ts                  # Dual-axis selector, dynamic model & vendor/tier inference
-│   │   ├── thinking-eval.ts                # AUC_OAC, Score_ut, F1_otb, Gain@Std & balance tagger
+│   │   ├── thinking-eval.ts                # AUC_OAC, Score_ut, F1_otb, gainOverBaseline & balance tagger
 │   │   └── wire.ts                         # Edge decider HTTP/RPC schemas
 │   ├── core/                               # Node >= 22 orchestration engine (erasableSyntaxOnly)
 │   │   ├── layer0-signals.ts               # Deterministic EN/ZH heuristics & verification tiering
@@ -199,13 +207,14 @@ pacegate/
 
 ## Research Foundation & Citations
 
-PaceGate's routing policies, verification escalation, and evaluation suite build on four published research works. Empirical benchmark claims in those papers belong exclusively to the original authors and experimental setups; the table below clarifies what PaceGate **implements directly in code**, **adapts architecturally for stateful agents**, or **tracks on its roadmap**.
+PaceGate's routing policies, verification escalation, and evaluation suite build on five papers and preprints. Empirical benchmark claims in those papers belong exclusively to the original authors and experimental setups; the table below clarifies what PaceGate **implements directly in code**, **adapts architecturally for stateful agents**, or **tracks on its roadmap**.
 
 | Research Paper | Core Idea | Integration Status in PaceGate | Mapping in Code / Roadmap |
 | --- | --- | --- | --- |
 | **RouteLLM** — Ong et al. (ICLR 2025, [`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)) | Preference-trained routing between weak and strong models to balance quality and cost. | **Research Inspiration + Roadmap (`v0.4–v1.0`)** | Current v0.1 uses policy rules at clean session boundaries ([`policy-eval.ts`](packages/shared/policy-eval.ts)) and collects acceptance/rework telemetry ([`telemetry.ts`](cloud/src/telemetry.ts)) to prepare for preference-trained marginal-gain routing. |
 | **FrugalGPT** — Chen, Zaharia, & Zou (Stanford, [`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)) | Cascaded escalation triggered by a scoring step after a smaller model responds. | **Adapted Pattern (In-Place Rework Implemented; Tier Cascade in `v0.3`)** | Because blind full-prompt retries break stateful tool edits, PaceGate adapts quality-gated escalation into `L1`/`L2` in-place rework ([`verification-engine.ts`](packages/core/verification-engine.ts), [`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)), with clean cross-tier escalation planned for `v0.3`. |
-| **LLMRouterBench** — Li et al. (Findings of ACL 2026, [`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)) | Unified multi-model, multi-baseline routing evaluation protocol and baseline gain comparisons. | **Partially Implemented (`Gain@Std` Implemented; Suite in `v0.2`)** | `evaluateOptimalThinking()` computes relative completion and cost deltas (`gainOverBaseline`, `costDeltaPct`) over fixed baselines ([`thinking-eval.ts`](packages/shared/thinking-eval.ts)); an automated multi-provider agent benchmark harness is planned for `v0.2`. |
+| **LLMRouterBench** — Li et al. (Findings of ACL 2026, [`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)) | Compare routing accuracy across datasets. | Offline accuracy metrics | [benchmarkRouting](packages/shared/routing-benchmark.ts) implements §3.4 accuracy ratios with an expected random baseline. Cost sweeps remain future work. |
+| **[Adaptive LLM Routing under Budget Constraints](https://arxiv.org/abs/2508.21141)** — Panda et al. (2025) | Contextual bandits and online budget allocation. | Research direction | Shared reset windows are our simulation extension. No online learning is enabled. |
 | **OptimalThinkingBench** — Aggarwal et al. (Meta FAIR & CMU, [`arXiv:2508.13141`](https://arxiv.org/abs/2508.13141)) | Jointly evaluating overthinking on simple tasks and underthinking on hard tasks so token savings do not mask quality loss. | **Directly Implemented (Offline Evaluator + Online Tagging)** | [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts) implements $\text{AUC}_{\text{OAC}}$, $\text{Score}_{\text{ut}}$, and $F_1^{\text{otb}}$ (`evaluateOptimalThinking`) alongside online `classifyThinkingBalance` tagging that excludes infrastructure errors (`infraFailed`). |
 
 If your work builds on PaceGate or its underlying evaluation metrics, please cite PaceGate alongside the foundational papers below (see [Citation](#citation)).
@@ -214,10 +223,10 @@ If your work builds on PaceGate or its underlying evaluation metrics, please cit
 
 ## Roadmap
 
-- **`v0.1` (Current)**: Stateful lifecycle state machine, workload profiles (`executionKind`), cache-safe dual-axis compute allocation, L0/L1/L2 verification with narrowed blocking, trilingual React UI (`en` / `zh-Hans` / `zh-Hant`), zero-cloud local mode + optional Cloudflare Worker, `OptimalThinkingBench` offline evaluator (`AUC_OAC`, `Score_ut`, `F1_otb`, `Gain@Std`), and online telemetry separating `infraFailed`.
-- **`v0.2`**: Automated online over/underthinking threshold calibration and a reproducible multi-provider coding, planning, and verification benchmark suite (`LLMRouterBench` protocol).
-- **`v0.3`**: **Stateful Cascade** (FrugalGPT adapted for coding agents) — inspect workspace diffs and remaining verification gaps when a `fast`/`balanced` worker fails L1/L2 checks, then escalate cleanly to a `flagship` tier without discarding partial workspace state.
-- **`v0.4 – v1.0`**: **Marginal-Gain Preference Router** (RouteLLM) trained on real acceptance/rework outcomes with an explicit cost-vs-quality budget parameter (`alpha`) and standard adapters for common agent runtimes.
+- **`v0.1` (Current)**: Stateful lifecycle state machine, workload profiles (`executionKind`), cache-safe dual-axis compute allocation, L0/L1/L2 verification with narrowed blocking, trilingual React UI (`en` / `zh-Hans` / `zh-Hant`), zero-cloud local mode + optional Cloudflare Worker, `OptimalThinkingBench` offline evaluator (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`), and online telemetry separating `infraFailed`.
+- **`v0.2` (in progress)** Offline replay and accuracy baselines are available. Provider traces and threshold calibration are pending.
+- **`v0.3`** Plan quota-aware selection and critical-task reserves at clean boundaries. **Stateful Cascade** (FrugalGPT adapted for coding agents) — inspect workspace diffs and remaining verification gaps when a `fast`/`balanced` worker fails L1/L2 checks, then escalate cleanly to a `flagship` tier without discarding partial workspace state.
+- **`v0.4–v1.0`** Coordinate multiple agents, learn task preferences from verified results and evaluate contextual bandits.
 
 ---
 
@@ -244,6 +253,14 @@ If you find PaceGate useful in your research or engineering systems, please cite
 <summary>BibTeX for referenced papers</summary>
 
 ```bibtex
+@misc{panda2025adaptive,
+  title={Adaptive LLM Routing under Budget Constraints},
+  author={Panda, Pranoy and Magazine, Raghav and Devaguptapu, Chaitanya and Takemori, Sho and Sharma, Vishal},
+  year={2025},
+  eprint={2508.21141},
+  archivePrefix={arXiv}
+}
+
 @inproceedings{ong2025routellm,
   title={RouteLLM: Learning to Route LLMs with Preference Data},
   author={Ong, Isaac and Almahairi, Amjad and Wu, Vincent and Chiang, Wei-Lin and Wu, Tianhao and Gonzalez, Joseph E. and Kadous, M. Waleed and Stoica, Ion},
