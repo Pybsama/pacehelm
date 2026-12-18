@@ -51,3 +51,32 @@ it("rejects stale snapshots, invalid demand, unknown pools and time reversal", (
   expect(() => replayQuota(0, [short], [{ at: 1, choices: [{ ...x, units: 0 }] }])).toThrow();
   expect(() => replayQuota(0, [short], [2, 1].map(at => ({ at, choices: [x] })))).toThrow();
 });
+
+it("balances by bottleneck fraction, preserves ties and protects critical work", () => {
+  const windows = [long, { ...short, reserve: 1 }, { ...short, pool: "y" }];
+  const choices = [x, y];
+  const result = replayQuota(0, windows, [
+    { at: 0, choices }, { at: 0, choices }, { at: 0, choices, critical: true },
+    { at: 10, choices }, { at: 10, choices },
+  ], "headroom");
+  expect(result.decisions).toEqual(["two", null, "one", "two", "one"]);
+  expect(result.windows.map(w => w.remaining)).toEqual([0, 1, 1]);
+  expect(replayQuota(0, windows, [{ at: 0, choices: [x] }]).blocked).toBe(1);
+});
+
+it("validates window identity, bounds and complete inputs", () => {
+  for (const patch of [{ reserve: -1 }, { reserve: 3 }, { reserve: 0.1 }, { remaining: 3 },
+    { resetsAt: 11 }, { pool: " " }, { capacity: NaN }]) {
+    expect(() => replayQuota(0, [{ ...short, ...patch }], [])).toThrow(RangeError);
+  }
+  expect(() => replayQuota(0, [short, short], [])).toThrow(RangeError);
+  for (const choices of [[], [{ ...x, model: " " }], [{ ...x, units: 0.5 }]]) {
+    expect(() => replayQuota(0, [short], [{ at: 0, choices }])).toThrow(RangeError);
+  }
+  for (const patch of [{ dataset: " " }, { selected: 2 }, { correct: Array<boolean>(2) }]) {
+    expect(() => benchmarkRouting([{ ...a, ...patch }])).toThrow(RangeError);
+  }
+  const run = (at: number) => replayQuota(0, [short], [{ at, choices: [x] }]);
+  expect(run(103).windows[0].resetsAt).toBe(110);
+  expect(() => run(Number.MAX_SAFE_INTEGER)).toThrow(RangeError);
+});

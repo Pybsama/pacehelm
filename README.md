@@ -69,9 +69,10 @@ pnpm example
 
 ### Replay a shared quota offline
 
-Run `pnpm replay` after installation. The [synthetic example](examples/minimal-agent/replay.ts) compares fixed, per-agent, round-robin, fallback and difficulty policies on identical arrivals. Blocked requests count as unsuccessful. No provider calls or live model changes occur.
+Run `pnpm replay` after installation. The [synthetic example](examples/minimal-agent/replay.ts) compares fixed, per-agent, round-robin, fallback, difficulty and headroom policies on identical arrivals. Blocked requests count as unsuccessful. No provider calls or live model changes occur.
 
 - **Replay**. [replayQuota](packages/shared/routing-benchmark.ts) takes a snapshot and ordered requests in milliseconds. Each pool uses integer units. Every fixed window must cover the charge. At reset the full capacity is available before admission. Ties follow input order. A blocked request returns `null` without queuing. Sliding limits and concurrent reservations are out of scope.
+- **Dynamic routing**. Supply only capable candidates. Each window protects an integer `reserve` (default 0) unless `critical: true`. The fourth argument defaults to `ordered` (first feasible). With `headroom`, maximize the lowest fraction of window capacity left after demand and applicable reserves, breaking ties by input order. The example reserves one large-model unit and marks hard tasks critical.
 - **Accuracy**. Supply a complete boolean outcome matrix in consistent model order. The unconstrained benchmark averages datasets equally. Gain@R and Gain@B average selected accuracy divided by baseline accuracy minus one per dataset. R uses uniform expected accuracy and B uses one global best model. Gap@O averages one minus the ratio to per-task oracle accuracy. A zero denominator makes the metric `null`. The older `gainOverBaseline` remains an absolute completion difference.
 
 ### Run checks & tests
@@ -80,7 +81,7 @@ Run `pnpm replay` after installation. The [synthetic example](examples/minimal-a
 pnpm check
 ```
 
-Runs `oxlint --deny-warnings`, TypeScript checks (`tsconfig.server.json`, `tsconfig.ui.json`, and `@pacegate/cloud`), Vitest suites (`tests/` and `cloud/test/`), and the standalone demo.
+Runs `oxlint --deny-warnings`, TypeScript checks (`tsconfig.server.json`, `tsconfig.ui.json`, and `@pacegate/cloud`), Vitest suites (`tests/` and `cloud/test/`), and the standalone demo and quota replay.
 
 ### Embed in your agent host
 
@@ -175,6 +176,7 @@ pacegate/
 │   │   ├── default-policy.ts               # Generic multi-vendor baseline policy bundle
 │   │   ├── policy-eval.ts                  # Dual-axis selector, dynamic model & vendor/tier inference
 │   │   ├── thinking-eval.ts                # AUC_OAC, Score_ut, F1_otb, gainOverBaseline & balance tagger
+│   │   ├── routing-benchmark.ts
 │   │   └── wire.ts                         # Edge decider HTTP/RPC schemas
 │   ├── core/                               # Node >= 22 orchestration engine (erasableSyntaxOnly)
 │   │   ├── layer0-signals.ts               # Deterministic EN/ZH heuristics & verification tiering
@@ -198,6 +200,7 @@ pacegate/
 │   ├── wrangler.example.jsonc              # Template config (Workers AI + KV policy/telemetry)
 │   └── src/                                # createPaceGateCloudWorker, decider, policy & telemetry
 ├── examples/minimal-agent/                 # Zero-cloud standalone lifecycle & eval demo
+│   └── replay.ts
 └── tests/                                  # Core, shared, UI & regression Vitest suites
 ```
 
@@ -225,7 +228,7 @@ If your work builds on PaceGate or its underlying evaluation metrics, please cit
 
 - **`v0.1` (Current)**: Stateful lifecycle state machine, workload profiles (`executionKind`), cache-safe dual-axis compute allocation, L0/L1/L2 verification with narrowed blocking, trilingual React UI (`en` / `zh-Hans` / `zh-Hant`), zero-cloud local mode + optional Cloudflare Worker, `OptimalThinkingBench` offline evaluator (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`), and online telemetry separating `infraFailed`.
 - **`v0.2` (in progress)** Offline replay and accuracy baselines are available. Provider traces and threshold calibration are pending.
-- **`v0.3`** Plan quota-aware selection and critical-task reserves at clean boundaries. **Stateful Cascade** (FrugalGPT adapted for coding agents) — inspect workspace diffs and remaining verification gaps when a `fast`/`balanced` worker fails L1/L2 checks, then escalate cleanly to a `flagship` tier without discarding partial workspace state.
+- **`v0.3`** Offline quota routing and critical reserves implemented. Planned next — **Stateful Cascade** (FrugalGPT adapted for coding agents) — inspect workspace diffs and remaining verification gaps when a `fast`/`balanced` worker fails L1/L2 checks, then escalate cleanly to a `flagship` tier without discarding partial workspace state.
 - **`v0.4–v1.0`** Coordinate multiple agents, learn task preferences from verified results and evaluate contextual bandits.
 
 ---

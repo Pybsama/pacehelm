@@ -69,9 +69,10 @@ pnpm example
 
 ### 离线回放共享额度
 
-安装后运行 `pnpm replay`。[合成示例](examples/minimal-agent/replay.ts) 在相同任务到达顺序下比较固定模型、按成员分配、轮询、耗尽后切换、按难度选择五种策略。受阻任务计入未成功任务。示例不调用厂商，也不切换在线模型。
+安装后运行 `pnpm replay`。[合成示例](examples/minimal-agent/replay.ts) 在相同任务到达顺序下比较固定模型、按成员分配、轮询、耗尽后切换、按难度选择五种基线与动态分流策略。受阻任务计入未成功任务。示例不调用厂商，也不切换在线模型。
 
 - **额度回放**。[replayQuota](packages/shared/routing-benchmark.ts) 接收额度快照与按毫秒排序的请求。每个资源池用整数计量，全部固定窗口都有足够余额才扣减。恢复时刻先补满再分配，同一时刻按输入顺序处理。受阻返回 `null`，不排队。暂不模拟滑动窗口或并发预留。
+- **动态分流**。仅传入能胜任任务的候选。普通任务扣费后须保留各窗口的整数 `reserve`（默认 0），仅 `critical: true` 可使用预留。第四参数默认 `ordered`，按顺序选首个可用候选。传入 `headroom` 则比较各候选扣费并扣除适用预留后，各窗口剩余量占容量比例的最小值，选最大者，同分按输入顺序。示例为大模型预留 1 单位，难题标为关键。
 - **准确率评估**。以固定模型顺序提供完整的布尔结果矩阵。无额度约束的评测对各数据集等权平均。Gain@R 和 Gain@B 先逐数据集计算策略准确率除以基线准确率再减一。R 取均匀随机的期望，B 取全局最佳单模型。Gap@O 对一减去策略与逐任务理想准确率之比取平均。分母为零时对应指标返回 `null`。原有 `gainOverBaseline` 保留完成率绝对差值语义。
 
 ### 运行全量检查与测试
@@ -80,7 +81,7 @@ pnpm example
 pnpm check
 ```
 
-依次执行 `oxlint --deny-warnings`、TypeScript 类型检查（`tsconfig.server.json`、`tsconfig.ui.json` 与 `@pacegate/cloud`）、Vitest 测试套件（`tests/` 与 `cloud/test/`）以及独立示例。
+依次执行 `oxlint --deny-warnings`、TypeScript 类型检查（`tsconfig.server.json`、`tsconfig.ui.json` 与 `@pacegate/cloud`）、Vitest 测试套件（`tests/` 与 `cloud/test/`）以及独立示例和额度回放。
 
 ### 接入你自己的 Agent Host
 
@@ -175,6 +176,7 @@ pacegate/
 │   │   ├── default-policy.ts               # 通用多厂商默认策略基线
 │   │   ├── policy-eval.ts                  # 双轴分配、动态模型路由与厂商/档位推断
 │   │   ├── thinking-eval.ts                # AUC_OAC、Score_ut、F1_otb、gainOverBaseline 与在线打标
+│   │   ├── routing-benchmark.ts
 │   │   └── wire.ts                         # 边缘判定器 HTTP/RPC 协议校验
 │   ├── core/                               # Node >= 22 编排核心（兼容 erasableSyntaxOnly）
 │   │   ├── layer0-signals.ts               # 确定性中英文启发式信号与验证等级判定
@@ -198,6 +200,7 @@ pacegate/
 │   ├── wrangler.example.jsonc              # 模板配置（Workers AI + KV 策略与遥测）
 │   └── src/                                # createPaceGateCloudWorker、判定器、策略与遥测
 ├── examples/minimal-agent/                 # 零云端依赖的独立演示脚本
+│   └── replay.ts
 └── tests/                                  # Core、Shared、UI 与回归测试套件
 ```
 
@@ -228,7 +231,7 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下五�
 
 - **`v0.1`（当前）**：有状态生命周期状态机、`executionKind` 工作类型分流、缓存安全的双轴算力分配、L0/L1/L2 自适应验收与收敛阻塞、三语 React 生命周期组件（`en` / `zh-Hans` / `zh-Hant`）、零云端本地模式 + 可选 Cloudflare Worker、`OptimalThinkingBench` 离线评估器，以及区分 `infraFailed` 的在线遥测。
 - **`v0.2`（开发中）** 已提供离线回放与准确率基线，待补充多厂商实测数据和阈值校准。
-- **`v0.3`** 计划在安全切换边界按额度分流，预留关键任务预算。 **有状态级联（Stateful Cascade）**（面向编程 Agent 改造的 FrugalGPT）—— 当 `fast`/`balanced` Worker 在 L1/L2 失败后，基于工作区实际改动与剩余缺口干净地升级接力至 `flagship` 档位，不丢失既有工作成果。
+- **`v0.3`** 已实现离线额度分流与关键任务预留。以下级联仍在规划中。 **有状态级联（Stateful Cascade）**（面向编程 Agent 改造的 FrugalGPT）—— 当 `fast`/`balanced` Worker 在 L1/L2 失败后，基于工作区实际改动与剩余缺口干净地升级接力至 `flagship` 档位，不丢失既有工作成果。
 - **`v0.4–v1.0`** 多智能体联合调度，从验收结果学习任务偏好，评估上下文多臂老虎机。
 
 ---

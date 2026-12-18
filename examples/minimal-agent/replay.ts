@@ -11,6 +11,7 @@ const windows = models.map(pool => ({
   pool, capacity: 2, remaining: 2, periodMs: 10, resetsAt: 10,
 }));
 const policies: Record<string, (task: typeof tasks[number], i: number) => number[]> = {
+  headroom: task => task.hard ? [1] : [1, 0],
   fixed: () => [1],
   byAgent: task => [task.agent],
   roundRobin: (_, i) => [i % 2],
@@ -21,10 +22,12 @@ const policies: Record<string, (task: typeof tasks[number], i: number) => number
 console.log("Synthetic replay | blocked tasks count as unsuccessful");
 for (const [name, order] of Object.entries(policies)) {
   const requests = tasks.map((task, i) => ({
-    at: task.at,
+    at: task.at, critical: task.hard,
     choices: order(task, i).map(index => ({ model: models[index], pool: models[index], units: 1 })),
   }));
-  const { decisions, blocked } = replayQuota(0, windows, requests);
+  const dynamic = name === "headroom";
+  const snapshot = windows.map(w => ({ ...w, reserve: Number(dynamic && w.pool === "large") }));
+  const { decisions, blocked } = replayQuota(0, snapshot, requests, dynamic ? "headroom" : "ordered");
   const successes = tasks.filter((task, i) => task.correct[models.indexOf(decisions[i] ?? "")]).length;
   console.log(name, { blocked, successes, decisions });
 }

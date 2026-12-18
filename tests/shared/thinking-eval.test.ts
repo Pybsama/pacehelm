@@ -6,7 +6,7 @@ import {
   type ThinkingEvalSample,
 } from "../../packages/shared/thinking-eval.ts";
 
-describe("OptimalThinkingBench & LLMRouterBench evaluator", () => {
+describe("OptimalThinkingBench evaluator", () => {
   it("computes AUC_OAC, Score_ut, F1_otb, absolute completion delta, and cost delta across budgets", () => {
     const samples: ThinkingEvalSample[] = [
       {
