@@ -86,5 +86,19 @@
   "eval.tags.suggestTiming": "触发时机可调整",
   "eval.tags.suggestUx": "卡片交互可改进",
   "modelMenu.smartOrchestration": "智能编排",
-  "modelMenu.smartOrchestrationHint": "自动澄清需求、隔离执行、验收与智能调度（按当前机器人独立生效）"
+  "modelMenu.smartOrchestrationHint": "自动澄清需求、隔离执行、验收与智能路由托管（按当前机器人独立生效）",
+  "execution.detailsTitle": "执行详情",
+  "execution.duration": "总耗时",
+  "execution.ttft": "首字延迟",
+  "execution.tokens": "Token 用量",
+  "execution.tokensInput": "输入 {count}",
+  "execution.tokensOutput": "输出 {count}",
+  "execution.tokensCached": "缓存 {count}",
+  "execution.reason": "选模理由",
+  "execution.source": "选模来源",
+  "execution.source.harness": "自动选模",
+  "execution.source.failover": "故障切换",
+  "execution.source.user": "手动选择",
+  "retry.menuAction": "换模型重试",
+  "retry.menuHint": "使用其他模型重新生成一条同级回复（仅纯只读回合可用）"
 }

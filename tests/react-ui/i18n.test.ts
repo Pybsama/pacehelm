@@ -16,6 +16,7 @@ import {
   IsolatedTaskCard,
   LIFECYCLE_LOCALE_PACKS,
   normalizeLifecycleLocale,
+  ReplyExecutionBadge,
   resetFeatureEvalModalForTest,
   resetFeatureEvalRegistryForTest,
   resetHarnessUiForTest,
@@ -25,6 +26,7 @@ import {
   setThreadLifecycleSnapshot,
   SUPPORTED_LIFECYCLE_LOCALES,
   tLifecycle,
+  useReadOnlyRetryAction,
   type LifecycleLocale,
   type LifecycleLocaleKey,
 } from "../../packages/react-ui";
@@ -88,6 +90,13 @@ function expectSelectorsContain(rootEl: ParentNode, checks: ReadonlyArray<readon
 }
 
 function LifecycleI18nSurface({ botId, threadId, messageId }: { botId: string; threadId: string; messageId: string }) {
+  const retryItems = useReadOnlyRetryAction({
+    botId,
+    threadId,
+    messageId,
+    execution: { model: "gpt-4.1", selectionSource: "harness", readOnlyRetryable: true },
+    onRequestRetry: () => {},
+  });
   return createElement(
     "section",
     null,
@@ -95,6 +104,23 @@ function LifecycleI18nSurface({ botId, threadId, messageId }: { botId: string; t
     createElement(ClarifyingBadge, { botId, threadId }),
     createElement(IsolatedTaskCard, { botId, threadId }),
     createElement(AutoFreshActions, { botId, threadId, messageId }),
+    createElement(ReplyExecutionBadge, {
+      managedRoutingEnabled: true,
+      execution: {
+        model: "gpt-4.1",
+        channelLabel: "ChannelA",
+        selectionSource: "harness",
+        durationMs: 1_200,
+        ttftMs: 250,
+        inputTokens: 100,
+        outputTokens: 50,
+        cachedInputTokens: 20,
+        reason: "Fast & crisp",
+      },
+    }),
+    ...retryItems.map((item) =>
+      createElement("span", { key: item.key, "data-testid": "retry-menu-label" }, item.label),
+    ),
     createElement(FeatureEvalModalHost),
   );
 }
@@ -234,7 +260,7 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
     };
 
     const enKeys = Object.keys(diskPacks.en);
-    expect(enKeys).toHaveLength(88);
+    expect(enKeys).toHaveLength(102);
 
     for (const locale of SUPPORTED_LIFECYCLE_LOCALES) {
       const pack = diskPacks[locale];
@@ -382,6 +408,15 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
         ['[data-testid="auto-fresh-actions"]', "已偵測到新任務，開啟全新上下文"],
         ['[data-testid="auto-fresh-undo-btn"]', "帶回上文重送"],
         ["[data-harness-toggle]", "智慧編排"],
+        ['[data-testid="reply-execution-toggle"]', "gpt-4.1 · ChannelA"],
+        ['[data-testid="retry-menu-label"]', "換模型重試"],
+      ]);
+      await act(async () =>
+        (host.container.querySelector('[data-testid="reply-execution-toggle"]') as HTMLButtonElement).click(),
+      );
+      expectSelectorsContain(host.container, [
+        ['[data-testid="reply-execution-details"]', "執行詳情"],
+        ['[data-testid="reply-execution-source"]', "自動選模"],
       ]);
       expect(host.container.querySelector("[data-harness-toggle]")?.getAttribute("title")).toContain(
         "依目前機器人獨立生效",

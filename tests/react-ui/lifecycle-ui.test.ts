@@ -14,6 +14,7 @@ import {
   HarnessModelMenuRow,
   IsolatedTaskCard,
   registerFeatureEval,
+  ReplyExecutionBadge,
   resetFeatureEvalModalForTest,
   resetFeatureEvalRegistryForTest,
   resetHarnessUiForTest,
@@ -24,7 +25,9 @@ import {
   setHarnessLocale,
   setThreadLifecycleSnapshot,
   useMessageEvalAction,
+  useReadOnlyRetryAction,
 } from "../../packages/react-ui";
+import type { ExecutionTraceSummary } from "../../packages/shared/execution-trace";
 
 const apiFixture = {
   calls: [] as Array<{ path: string; body?: Record<string, unknown> }>,
@@ -203,6 +206,15 @@ function installMockApi() {
               updatedAt: 3,
             },
           },
+        };
+      }
+      if (pathname === "/api/ext/session-lifecycle/retry-with-model") {
+        return {
+          ok: true,
+          parentId: "msg-user-1",
+          messageId: String(body?.messageId ?? "msg-1"),
+          retryMessageId: "msg-retry-2",
+          branchCreated: true,
         };
       }
       return {};
@@ -688,5 +700,222 @@ describe("pacegate react-ui", () => {
     await act(async () => (document.body.querySelector('[data-testid="eval-rating-bad"]') as HTMLButtonElement).click());
     expect(document.body.querySelector('[data-testid="eval-tag-eval.tags.great"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(document.body.querySelector('[data-testid="eval-tag-eval.tags.tooSlow"]')).not.toBeNull();
+  });
+
+  it("renders ReplyExecutionBadge only for managed/auto/failover turns, expands details, triggers read-only retry, and forwards message trace in eval preview & submit", async () => {
+    setHarnessLocale("en");
+
+    // 1. Unmanaged + manual selection yields zero UI noise
+    const manualExec: ExecutionTraceSummary = {
+      model: "model-manual",
+      selectionSource: "user",
+      readOnlyRetryable: false,
+    };
+    await act(async () => {
+      root.render(createElement(ReplyExecutionBadge, { execution: manualExec, managedRoutingEnabled: false }));
+    });
+    expect(container.querySelector('[data-testid="reply-execution-badge"]')).toBeNull();
+
+    // 2. Managed / harness turn renders collapsed single-line label; duplicate channels append sanitized channelLabel
+    const managedExec: ExecutionTraceSummary = {
+      model: "model-balanced",
+      channelLabel: "PoolA (alice@example.com)",
+      routeKey: "inst-a::model-balanced",
+      decisionId: "dec_ui_1",
+      selectionSource: "harness",
+      ttftMs: 320,
+      durationMs: 2_450,
+      inputTokens: 1_200,
+      outputTokens: 310,
+      cachedInputTokens: 800,
+      reason: "Balanced fit via PoolA · alice@example.com",
+      readOnlyRetryable: true,
+    };
+
+    await act(async () => {
+      root.render(
+        createElement(ReplyExecutionBadge, {
+          execution: managedExec,
+          managedRoutingEnabled: true,
+          hasDuplicateModelChannels: false,
+        }),
+      );
+    });
+    const singleChannelToggle = container.querySelector('[data-testid="reply-execution-toggle"]') as HTMLButtonElement;
+    expect(singleChannelToggle.textContent).toBe("model-balanced");
+
+    await act(async () => {
+      root.render(
+        createElement(ReplyExecutionBadge, {
+          execution: managedExec,
+          managedRoutingEnabled: true,
+        }),
+      );
+    });
+    const dupToggle = container.querySelector('[data-testid="reply-execution-toggle"]') as HTMLButtonElement;
+    expect(dupToggle.textContent).toBe("model-balanced · PoolA");
+    expect(dupToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-testid="reply-execution-details"]')).toBeNull();
+
+    await act(async () => dupToggle.click());
+    expect(dupToggle.getAttribute("aria-expanded")).toBe("true");
+    const details = container.querySelector('[data-testid="reply-execution-details"]') as HTMLElement;
+    expect(details.textContent).toContain("Auto-routed");
+    expect(details.textContent).toContain("2.45 s");
+    expect(details.textContent).toContain("320 ms");
+    expect(details.textContent).toContain("1,200 in");
+    expect(details.textContent).toContain("310 out");
+    expect(details.textContent).toContain("800 cached");
+    expect(details.textContent).toContain("Balanced fit via PoolA");
+    expect(details.textContent).not.toContain("alice@example.com");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(container.querySelector('[data-testid="reply-execution-details"]')).toBeNull();
+
+    // 2b. Minimal execution with zero details never renders an empty <dl>, and hiding resets open state
+    await act(async () => {
+      root.render(
+        createElement(ReplyExecutionBadge, {
+          execution: { model: "model-minimal" },
+          managedRoutingEnabled: true,
+        }),
+      );
+    });
+    const minToggle = container.querySelector('[data-testid="reply-execution-toggle"]') as HTMLButtonElement;
+    await act(async () => minToggle.click());
+    const minDetails = container.querySelector('[data-testid="reply-execution-details"]') as HTMLElement | null;
+    expect(minDetails).not.toBeNull();
+    expect(minDetails?.querySelector("dl")).toBeNull();
+
+    await act(async () => {
+      root.render(
+        createElement(ReplyExecutionBadge, {
+          execution: { model: "model-minimal" },
+          managedRoutingEnabled: false,
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="reply-execution-badge"]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        createElement(ReplyExecutionBadge, {
+          execution: { model: "model-minimal" },
+          managedRoutingEnabled: true,
+        }),
+      );
+    });
+    const reopenedToggle = container.querySelector('[data-testid="reply-execution-toggle"]') as HTMLButtonElement;
+    expect(reopenedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-testid="reply-execution-details"]')).toBeNull();
+
+    // 3. useReadOnlyRetryAction enforces !busy && readOnlyRetryable === true and submits via retryWithModel
+    //    and useMessageEvalAction + FeatureEvalTrigger forward messageId, decisionId, and execution on preview & submit
+    setFeatureEvalAssignments([
+      { featureKey: "session-lifecycle", enabled: true, evalMode: true, releaseVersion: "0.3.0", config: {} },
+    ]);
+
+    function MessageActionProbe({ busy, execution }: { busy: boolean; execution: ExecutionTraceSummary }) {
+      const retryItems = useReadOnlyRetryAction({
+        botId: "b1",
+        threadId: "t-msg",
+        messageId: "msg-ro-1",
+        execution,
+        busy,
+        onRequestRetry: async (ctx) => {
+          await ctx.submit({ instanceId: "inst-b", model: "model-flagship", effort: "high" }, "inst-b::model-flagship");
+        },
+      });
+      const evalItems = useMessageEvalAction("b1", "t-msg", true, {
+        messageId: "msg-ro-1",
+        execution,
+      });
+      return createElement(
+        "div",
+        null,
+        ...retryItems.map((item) =>
+          createElement("button", { key: item.key, "data-testid": "probe-retry-btn", onClick: item.onSelect }, item.label),
+        ),
+        ...evalItems.map((item) =>
+          createElement("button", { key: item.key, "data-testid": "probe-eval-btn", onClick: item.onSelect }, item.label),
+        ),
+        createElement(FeatureEvalTrigger, {
+          featureKey: "session-lifecycle",
+          targetKind: "message",
+          botId: "b1",
+          threadId: "t-msg",
+          messageId: "msg-trig-2",
+          decisionId: "dec_trig_2",
+          execution: manualExec,
+        }),
+        createElement(FeatureEvalModalHost),
+      );
+    }
+
+    await act(async () => {
+      root.render(createElement(MessageActionProbe, { busy: true, execution: managedExec }));
+    });
+    expect(container.querySelector('[data-testid="probe-retry-btn"]')).toBeNull();
+
+    await act(async () => {
+      root.render(createElement(MessageActionProbe, { busy: false, execution: manualExec }));
+    });
+    expect(container.querySelector('[data-testid="probe-retry-btn"]')).toBeNull();
+
+    await act(async () => {
+      root.render(createElement(MessageActionProbe, { busy: false, execution: managedExec }));
+    });
+    const retryBtn = container.querySelector('[data-testid="probe-retry-btn"]') as HTMLButtonElement;
+    expect(retryBtn.textContent).toBe("Retry with another model");
+    await act(async () => retryBtn.click());
+    expect(apiFixture.calls.at(-1)).toEqual({
+      path: "/api/ext/session-lifecycle/retry-with-model?threadId=t-msg",
+      body: {
+        botId: "b1",
+        threadId: "t-msg",
+        messageId: "msg-ro-1",
+        modelSelection: { instanceId: "inst-b", model: "model-flagship", effort: "high" },
+        routeKey: "inst-b::model-flagship",
+      },
+    });
+
+    const evalBtn = container.querySelector('[data-testid="probe-eval-btn"]') as HTMLButtonElement;
+    await act(async () => evalBtn.click());
+    await act(async () => (document.body.querySelector('[data-testid="eval-preview-toggle"]') as HTMLButtonElement).click());
+    expect(apiFixture.calls.at(-1)).toMatchObject({
+      path: "/api/ext/feature-eval/feedback?threadId=t-msg",
+      body: {
+        previewOnly: true,
+        messageId: "msg-ro-1",
+        decisionId: "dec_ui_1",
+        execution: managedExec,
+      },
+    });
+
+    await act(async () => (document.body.querySelector('[data-testid="eval-submit"]') as HTMLButtonElement).click());
+    expect(apiFixture.calls.at(-1)).toMatchObject({
+      path: "/api/ext/feature-eval/feedback?threadId=t-msg",
+      body: {
+        messageId: "msg-ro-1",
+        decisionId: "dec_ui_1",
+        execution: managedExec,
+      },
+    });
+    resetFeatureEvalModalForTest();
+
+    // FeatureEvalTrigger also forwards messageId, decisionId, and execution
+    const trigBtn = container.querySelector('[data-testid="feature-eval-trigger-session-lifecycle-message"]') as HTMLButtonElement;
+    await act(async () => trigBtn.click());
+    await act(async () => (document.body.querySelector('[data-testid="eval-submit"]') as HTMLButtonElement).click());
+    expect(apiFixture.calls.at(-1)).toMatchObject({
+      path: "/api/ext/feature-eval/feedback?threadId=t-msg",
+      body: {
+        messageId: "msg-trig-2",
+        decisionId: "dec_trig_2",
+        execution: manualExec,
+      },
+    });
   });
 });

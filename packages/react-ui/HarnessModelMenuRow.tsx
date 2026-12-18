@@ -7,12 +7,12 @@ export function HarnessModelMenuRow({
   threadId,
   disabled = false,
   variant = "simple",
-}: {
+}: Readonly<{
   botId: string;
   threadId?: string;
   disabled?: boolean;
   variant?: "simple" | "full";
-}) {
+}>) {
   useLifecycleLocale();
   const { enabled, saving } = useBotLifecycleEnabled(botId, threadId, { hydrate: true });
   const label = tLifecycle("modelMenu.smartOrchestration");

@@ -47,7 +47,7 @@ registerFeatureEval({
     bad: SESSION_LIFECYCLE_BAD_TAGS,
     suggestion: SESSION_LIFECYCLE_SUGGESTION_TAGS,
   },
-  collectContext: ({ kind, botId, threadId, mode }) => ({ kind, botId, threadId, mode }),
+  collectContext: ({ kind, botId, threadId, messageId, mode }) => ({ kind, botId, threadId, ...(messageId ? { messageId } : {}), mode }),
 });
 
 export {
@@ -67,13 +67,26 @@ export {
   openFeatureEvalModal,
   resetFeatureEvalModalForTest,
 } from "./FeatureEvalModal";
-export { FeatureEvalTrigger, useMessageEvalAction } from "./FeatureEvalTrigger";
+export {
+  FeatureEvalTrigger,
+  useMessageEvalAction,
+  type MessageEvalTarget,
+} from "./FeatureEvalTrigger";
+export {
+  canOfferReadOnlyRetry,
+  useReadOnlyRetryAction,
+  type ReadOnlyRetryActionInput,
+  type ReadOnlyRetryMenuActionItem,
+  type ReadOnlyRetryRequestContext,
+} from "./ReadOnlyRetryAction";
+export { ReplyExecutionBadge, type ReplyExecutionBadgeProps } from "./ReplyExecutionBadge";
 export { formatIsolatedStep, IsolatedTaskCard } from "./IsolatedTaskCard";
 export {
   abandonIsolatedTask,
   acceptIsolatedTask,
   fetchFeatureEvalAssignments,
   fetchLifecycleState,
+  retryWithModel,
   reverifyIsolatedTask,
   setBotLifecycleEnabled,
   skipClarifyPhase,
@@ -81,6 +94,9 @@ export {
   submitFeatureEvalFeedback,
   undoAutoFresh,
   updateLifecycleToggles,
+  type RetryModelSelectionInput,
+  type RetryWithModelInput,
+  type RetryWithModelResponse,
 } from "./api";
 export { HarnessModelMenuRow, PaceGateModelMenuRow } from "./HarnessModelMenuRow";
 export {

@@ -1,4 +1,5 @@
-import { redactSensitiveText, type ExecutionKind } from "./contracts.ts";
+import { redactSensitiveText, stripEmails, type ExecutionKind } from "./contracts.ts";
+export { stripEmails } from "./contracts.ts";
 import type { ModelTier, RoutingStrategy, TaskDifficulty } from "./policy-schema.ts";
 
 export const ROUTE_BILLING_KINDS = ["subscription", "pay_per_use", "free", "unknown"] as const;
@@ -241,95 +242,9 @@ function sanitizeNonNeg(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
-function isAsciiLetter(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isAsciiAlnum(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return isAsciiLetter(ch) || (code >= 48 && code <= 57);
-}
-
-function isEmailLocalChar(ch: string): boolean {
-  return isAsciiAlnum(ch) || ch === "." || ch === "_" || ch === "%" || ch === "+" || ch === "-";
-}
-
-function isEmailDomainChar(ch: string): boolean {
-  return isAsciiAlnum(ch) || ch === "." || ch === "-";
-}
-
-function isValidEmailDomain(domain: string): boolean {
-  if (!domain.includes(".")) return false;
-  const labels = domain.split(".");
-  if (labels.length < 2) return false;
-  for (const label of labels) {
-    if (!label || label.startsWith("-") || label.endsWith("-")) return false;
-  }
-  const tld = labels[labels.length - 1]!;
-  if (tld.length < 2) return false;
-  for (let i = 0; i < tld.length; i += 1) {
-    if (!isAsciiLetter(tld[i]!)) return false;
-  }
-  return true;
-}
-
-function findEmailRangeAt(text: string, atIndex: number): readonly [number, number] | null {
-  let start = atIndex;
-  while (start > 0 && isEmailLocalChar(text[start - 1]!)) {
-    start -= 1;
-  }
-  while (start < atIndex && text[start] === ".") {
-    start += 1;
-  }
-  if (start === atIndex) return null;
-
-  let end = atIndex + 1;
-  while (end < text.length && isEmailDomainChar(text[end]!)) {
-    end += 1;
-  }
-  while (end > atIndex + 1 && (text[end - 1] === "." || text[end - 1] === "-")) {
-    end -= 1;
-  }
-  if (!isValidEmailDomain(text.slice(atIndex + 1, end))) {
-    return null;
-  }
-
-  while (start > 0 && text[start - 1] === "@") {
-    start -= 1;
-  }
-  return [start, end];
-}
-
-function stripEmailsLinear(text: string): string {
-  if (!text.includes("@")) return text;
-  const chunks: string[] = [];
-  let cursor = 0;
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === "@") {
-      const range = findEmailRangeAt(text, i);
-      if (range) {
-        const rangeStart = Math.max(cursor, range[0]);
-        if (rangeStart > cursor) {
-          chunks.push(text.slice(cursor, rangeStart));
-        }
-        cursor = Math.max(cursor, range[1]);
-        i = cursor;
-        continue;
-      }
-    }
-    i += 1;
-  }
-  if (cursor < text.length) {
-    chunks.push(text.slice(cursor));
-  }
-  return chunks.join("");
-}
-
 function isSeparatorOnly(segment: string): boolean {
-  for (let i = 0; i < segment.length; i += 1) {
-    if (!SEPARATOR_CHARS.has(segment[i]!)) return false;
+  for (const ch of segment) {
+    if (!SEPARATOR_CHARS.has(ch)) return false;
   }
   return true;
 }
@@ -381,7 +296,7 @@ function trimEdgeSeparators(text: string): string {
  */
 export function sanitizeChannelLabel(raw: string | undefined, maxLength = 40): string | undefined {
   if (!raw) return undefined;
-  const withoutEmails = stripEmailsLinear(raw);
+  const withoutEmails = stripEmails(raw);
   const redacted = redactSensitiveText(stripEmptyDelimiters(withoutEmails));
   let collapsed = redacted.replace(/\s+/g, " ").trim();
   while (collapsed.includes("· ·")) {

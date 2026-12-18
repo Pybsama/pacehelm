@@ -1,15 +1,25 @@
 import { useState, type ReactNode } from "react";
 import { FlaskConical } from "lucide-react";
 import type { FeatureEvalTargetKind } from "../shared/contracts";
+import type { ExecutionTraceSummary } from "../shared/execution-trace";
 import { FeatureEvalModal, hasFeatureEvalModalHost, openFeatureEvalModal } from "./FeatureEvalModal";
 import { tLifecycle, useLifecycleLocale } from "./i18n";
 import { useFeatureEvalAssignment } from "./registry";
+
+export interface MessageEvalTarget {
+  messageId?: string;
+  decisionId?: string;
+  execution?: ExecutionTraceSummary;
+}
 
 export interface FeatureEvalTriggerProps {
   featureKey: string;
   targetKind: FeatureEvalTargetKind;
   botId: string;
   threadId: string;
+  messageId?: string;
+  decisionId?: string;
+  execution?: ExecutionTraceSummary;
   className?: string;
 }
 
@@ -24,10 +34,16 @@ export interface EvalMenuActionItem {
  * Returns a `MessageActions` dropdown item when Admin explicitly enabled `evalMode`
  * for this signed-in account, keeping message bubbles visually clean.
  */
-export function useMessageEvalAction(botId: string, threadId: string, enabled: boolean): EvalMenuActionItem[] {
+export function useMessageEvalAction(
+  botId: string,
+  threadId: string,
+  enabled: boolean,
+  target?: MessageEvalTarget,
+): EvalMenuActionItem[] {
   useLifecycleLocale();
   const assignment = useFeatureEvalAssignment("session-lifecycle", { autoLoad: enabled });
   if (!enabled || !assignment?.evalMode) return [];
+  const decisionId = target?.decisionId ?? target?.execution?.decisionId;
   return [
     {
       key: "feature-eval",
@@ -39,6 +55,9 @@ export function useMessageEvalAction(botId: string, threadId: string, enabled: b
           targetKind: "message",
           botId,
           threadId,
+          ...(target?.messageId ? { messageId: target.messageId } : {}),
+          ...(decisionId ? { decisionId } : {}),
+          ...(target?.execution ? { execution: target.execution } : {}),
         });
       },
     },
@@ -54,13 +73,17 @@ export function FeatureEvalTrigger({
   targetKind,
   botId,
   threadId,
+  messageId,
+  decisionId,
+  execution,
   className = "",
-}: FeatureEvalTriggerProps) {
+}: Readonly<FeatureEvalTriggerProps>) {
   useLifecycleLocale();
   const assignment = useFeatureEvalAssignment(featureKey);
   const [localOpen, setLocalOpen] = useState(false);
 
-  if (!assignment || !assignment.evalMode) return null;
+  if (!assignment?.evalMode) return null;
+  const resolvedDecisionId = decisionId ?? execution?.decisionId;
 
   const handleOpen = () => {
     if (hasFeatureEvalModalHost()) {
@@ -69,6 +92,9 @@ export function FeatureEvalTrigger({
         targetKind,
         botId,
         threadId,
+        ...(messageId ? { messageId } : {}),
+        ...(resolvedDecisionId ? { decisionId: resolvedDecisionId } : {}),
+        ...(execution ? { execution } : {}),
       });
       return;
     }
@@ -93,6 +119,9 @@ export function FeatureEvalTrigger({
           targetKind={targetKind}
           botId={botId}
           threadId={threadId}
+          messageId={messageId}
+          decisionId={resolvedDecisionId}
+          execution={execution}
           onClose={() => setLocalOpen(false)}
         />
       )}

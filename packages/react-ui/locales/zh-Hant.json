@@ -86,5 +86,19 @@
   "eval.tags.suggestTiming": "觸發時機可調整",
   "eval.tags.suggestUx": "卡片互動可改進",
   "modelMenu.smartOrchestration": "智慧編排",
-  "modelMenu.smartOrchestrationHint": "自動澄清需求、隔離執行、驗收與智慧排程（依目前機器人獨立生效）"
+  "modelMenu.smartOrchestrationHint": "自動澄清需求、隔離執行、驗收與智慧路由託管（依目前機器人獨立生效）",
+  "execution.detailsTitle": "執行詳情",
+  "execution.duration": "總耗時",
+  "execution.ttft": "首字延遲",
+  "execution.tokens": "Token 用量",
+  "execution.tokensInput": "輸入 {count}",
+  "execution.tokensOutput": "輸出 {count}",
+  "execution.tokensCached": "快取 {count}",
+  "execution.reason": "選模理由",
+  "execution.source": "選模來源",
+  "execution.source.harness": "自動選模",
+  "execution.source.failover": "故障切換",
+  "execution.source.user": "手動選擇",
+  "retry.menuAction": "換模型重試",
+  "retry.menuHint": "使用其他模型重新產生一則同級回覆（僅純唯讀回合可用）"
 }

@@ -86,5 +86,19 @@
   "eval.tags.suggestTiming": "Trigger threshold tuning",
   "eval.tags.suggestUx": "UI / card UX",
   "modelMenu.smartOrchestration": "Smart orchestration",
-  "modelMenu.smartOrchestrationHint": "Auto-clarify, isolated execution, verification & smart routing (per bot)"
+  "modelMenu.smartOrchestrationHint": "Auto-clarify, isolated execution, verification & managed smart routing (per bot)",
+  "execution.detailsTitle": "Execution details",
+  "execution.duration": "Duration",
+  "execution.ttft": "First token",
+  "execution.tokens": "Tokens",
+  "execution.tokensInput": "{count} in",
+  "execution.tokensOutput": "{count} out",
+  "execution.tokensCached": "{count} cached",
+  "execution.reason": "Reason",
+  "execution.source": "Routing",
+  "execution.source.harness": "Auto-routed",
+  "execution.source.failover": "Failover",
+  "execution.source.user": "Manual",
+  "retry.menuAction": "Retry with another model",
+  "retry.menuHint": "Create a sibling reply using another model (read-only turns only)"
 }

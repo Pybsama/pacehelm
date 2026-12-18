@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ExecutionTraceSummary } from "./execution-trace.ts";
 import type {
   AutoRouteDecision,
   ExecutionKind,
@@ -301,6 +302,35 @@ export interface HarnessThreadRuntimeContext {
 
 export type PaceGateThreadRuntimeContext = HarnessThreadRuntimeContext;
 
+export interface RetryModelSelection {
+  instanceId: string;
+  model: string;
+  variant?: string;
+  effort?: string;
+}
+
+export interface RetryReadOnlyReplyInput {
+  botId: string;
+  threadId: string;
+  messageId: string;
+  modelSelection: RetryModelSelection;
+  routeKey?: string;
+  auth: unknown;
+}
+
+export type RetryReadOnlyReplyErrorStatus = 400 | 404 | 409;
+
+export type RetryReadOnlyReplyResult =
+  | { ok: true; parentId: string | null; messageId: string; retryMessageId?: string; branchCreated: true }
+  | {
+      ok: false;
+      status: RetryReadOnlyReplyErrorStatus;
+      error: string;
+      code?: string;
+      reasons?: readonly string[];
+      blockingTools?: readonly string[];
+    };
+
 /**
  * Clean, minimal boundary contract every host runtime (desktop, server, CLI, or mobile)
  * implements once so PaceGate stays decoupled and independently upgradeable.
@@ -314,6 +344,9 @@ export interface HarnessHostAdapter {
   };
   getThreadContext(botId: string, threadId: string): HarnessThreadRuntimeContext;
   getRecentExchanges(threadId: string): Array<{ role: "user" | "assistant"; text: string }>;
+  getMessageExecution?(botId: string, threadId: string, messageId: string): ExecutionTraceSummary | undefined;
+  retryReadOnlyReply?(input: RetryReadOnlyReplyInput): Promise<RetryReadOnlyReplyResult>;
+  forbiddenEvalIdPrefixes?: readonly string[];
   hasWorkspaceDiff(botId: string, threadId: string): boolean;
   getWorkspaceDir?(botId: string, threadId: string): string | undefined;
   isWorkerAlive?(botId: string, workerThreadId: string): boolean;
@@ -408,9 +441,96 @@ function shouldRedactField(key: string, value: unknown): boolean {
   return !(isSafeNumericStat && TOKEN_COUNT_FIELD_RE.test(key));
 }
 
-/** Strips credential-like tokens and env secret assignments before any evaluation payload leaves the host. */
+function isAsciiLetter(ch: string): boolean {
+  const code = ch.codePointAt(0) ?? -1;
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(ch: string): boolean {
+  const code = ch.codePointAt(0) ?? -1;
+  return isAsciiLetter(ch) || (code >= 48 && code <= 57);
+}
+
+function isEmailLocalChar(ch: string): boolean {
+  return isAsciiAlnum(ch) || ch === "." || ch === "_" || ch === "%" || ch === "+" || ch === "-";
+}
+
+function isEmailDomainChar(ch: string): boolean {
+  return isAsciiAlnum(ch) || ch === "." || ch === "-";
+}
+
+function isValidEmailDomain(domain: string): boolean {
+  if (!domain.includes(".")) return false;
+  const labels = domain.split(".");
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!label || label.startsWith("-") || label.endsWith("-")) return false;
+  }
+  const tld = labels.at(-1)!;
+  if (tld.length < 2) return false;
+  for (const ch of tld) {
+    if (!isAsciiLetter(ch)) return false;
+  }
+  return true;
+}
+
+function findEmailRangeAt(text: string, atIndex: number): readonly [number, number] | null {
+  let start = atIndex;
+  while (start > 0 && isEmailLocalChar(text[start - 1]!)) {
+    start -= 1;
+  }
+  while (start < atIndex && text[start] === ".") {
+    start += 1;
+  }
+  if (start === atIndex) return null;
+
+  let end = atIndex + 1;
+  while (end < text.length && isEmailDomainChar(text[end]!)) {
+    end += 1;
+  }
+  while (end > atIndex + 1 && (text[end - 1] === "." || text[end - 1] === "-")) {
+    end -= 1;
+  }
+  if (!isValidEmailDomain(text.slice(atIndex + 1, end))) {
+    return null;
+  }
+
+  while (start > 0 && text[start - 1] === "@") {
+    start -= 1;
+  }
+  return [start, end];
+}
+
+/** Linear-time email address stripper safe against ReDoS and partial `@` patterns. */
+export function stripEmails(text: string): string {
+  if (!text.includes("@")) return text;
+  const chunks: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "@") {
+      const range = findEmailRangeAt(text, i);
+      if (range) {
+        const rangeStart = Math.max(cursor, range[0]);
+        if (rangeStart > cursor) {
+          chunks.push(text.slice(cursor, rangeStart));
+        }
+        cursor = Math.max(cursor, range[1]);
+        i = cursor;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  if (cursor < text.length) {
+    chunks.push(text.slice(cursor));
+  }
+  return chunks.join("");
+}
+
+/** Strips emails, credential-like tokens, and env secret assignments before any evaluation payload leaves the host. */
 export function redactSensitiveText(raw: string): string {
-  return raw
+  return stripEmails(raw)
     .replace(/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9._-]{8,}\b/g, "[REDACTED_KEY]")
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_KEY]")
     .replace(/\b(?:pg|tok|key)_[A-Za-z0-9._+-]{12,}\b/gi, "[REDACTED_TOKEN]")

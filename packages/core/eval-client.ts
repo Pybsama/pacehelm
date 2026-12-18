@@ -1,15 +1,235 @@
 import {
   FeatureEvalFeedbackInputSchema,
+  ROUTING_STRATEGIES,
   redactSensitivePayload,
+  redactSensitiveText,
   type FeatureEvalAssignment,
   type FeatureEvalContextMode,
   type FeatureEvalTargetKind,
   type ThreadLifecycleSnapshot,
 } from "../shared/contracts.ts";
+import {
+  ROUTE_SELECTION_SOURCES,
+  buildExecutionTraceSummary,
+  sanitizeTraceId,
+  type ExecutionTraceSummary,
+} from "../shared/execution-trace.ts";
 import type { BriefExchange } from "./readonly-policy.ts";
 
 const ASSIGNMENTS_CACHE_TTL_MS = 5 * 60_000;
 const MAX_CONTEXT_BYTES = 64 * 1024;
+const MINIMAL_META_SCALAR_FIELDS = [
+  "appVersion",
+  "releaseVersion",
+  "driverKind",
+  "model",
+  "place",
+  "targetKind",
+] as const;
+const MINIMAL_META_TRACE_FIELDS = ["messageId", "decisionId"] as const;
+
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") {
+    end -= 1;
+  }
+  return url.slice(0, end);
+}
+
+function normalizeNullableTokenCount(value: number | null | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return Math.round(value);
+}
+
+function sanitizeTextForEval(text: string): string {
+  return redactSensitiveText(text);
+}
+
+function sanitizeExecutionSummaryForEval(
+  raw: ExecutionTraceSummary | undefined,
+  fallbackDecisionId: string | undefined,
+  forbiddenIdPrefixes?: readonly string[],
+): ExecutionTraceSummary | undefined {
+  if (!raw) return undefined;
+  const safeRawDecisionId = sanitizeTraceId(raw.decisionId, {
+    maxLength: 128,
+    forbiddenPrefixes: forbiddenIdPrefixes,
+  });
+  return buildExecutionTraceSummary({
+    ...raw,
+    decisionId: safeRawDecisionId ?? fallbackDecisionId,
+    forbiddenIdPrefixes,
+  });
+}
+
+function assignSanitizedIdField(
+  record: Record<string, unknown>,
+  key: string,
+  raw: unknown,
+  maxLength: number,
+  forbiddenIdPrefixes?: readonly string[],
+): void {
+  const sanitized = sanitizeTraceId(typeof raw === "string" ? raw : undefined, {
+    maxLength,
+    forbiddenPrefixes: forbiddenIdPrefixes,
+  });
+  if (sanitized) {
+    record[key] = sanitized;
+  } else {
+    delete record[key];
+  }
+}
+
+function assignSanitizedTextField(
+  record: Record<string, unknown>,
+  key: string,
+  raw: unknown,
+  maxLength: number,
+  allowEmpty = false,
+): void {
+  if (typeof raw !== "string") return;
+  const cleaned = sanitizeTextForEval(raw).trim().slice(0, maxLength);
+  if (cleaned || allowEmpty) {
+    record[key] = cleaned;
+  } else {
+    delete record[key];
+  }
+}
+
+function sanitizeAutoRouteRecord(
+  autoRoute: NonNullable<ThreadLifecycleSnapshot["lastDecision"]>["autoRoute"],
+  forbiddenIdPrefixes?: readonly string[],
+): Record<string, unknown> | undefined {
+  if (!autoRoute) return undefined;
+  const nextAutoRoute: Record<string, unknown> = { ...autoRoute };
+  assignSanitizedIdField(nextAutoRoute, "decisionId", autoRoute.decisionId, 128, forbiddenIdPrefixes);
+  assignSanitizedIdField(nextAutoRoute, "routeKey", autoRoute.routeKey, 256, forbiddenIdPrefixes);
+  assignSanitizedIdField(nextAutoRoute, "targetInstanceId", autoRoute.targetInstanceId, 128, forbiddenIdPrefixes);
+  assignSanitizedTextField(nextAutoRoute, "targetModel", autoRoute.targetModel, 160);
+  assignSanitizedTextField(nextAutoRoute, "targetVariant", autoRoute.targetVariant, 64);
+  assignSanitizedTextField(nextAutoRoute, "reason", autoRoute.reason, 160, true);
+  return nextAutoRoute;
+}
+
+function buildFallbackDecisionRecord(
+  safeDecisionId: string | undefined,
+  safeExecution: ExecutionTraceSummary | undefined,
+): Record<string, unknown> | null {
+  const record: Record<string, unknown> = {
+    ...(safeDecisionId ? { decisionId: safeDecisionId } : {}),
+    ...(safeExecution?.routeKey ? { routeKey: safeExecution.routeKey } : {}),
+    ...(safeExecution?.selectionSource ? { selectionSource: safeExecution.selectionSource } : {}),
+    ...(safeExecution?.strategy ? { strategy: safeExecution.strategy } : {}),
+  };
+  return Object.keys(record).length > 0 ? record : null;
+}
+
+function buildEvalDecisionRecord(
+  lastDecision: ThreadLifecycleSnapshot["lastDecision"],
+  safeDecisionId: string | undefined,
+  safeExecution: ExecutionTraceSummary | undefined,
+  forbiddenIdPrefixes?: readonly string[],
+): Record<string, unknown> | null {
+  if (!lastDecision) {
+    return buildFallbackDecisionRecord(safeDecisionId, safeExecution);
+  }
+  const cloned: Record<string, unknown> = { ...lastDecision };
+  assignSanitizedTextField(cloned, "model", lastDecision.model, 160);
+  if (typeof lastDecision.provider === "string") {
+    cloned.provider = sanitizeTextForEval(lastDecision.provider).trim().slice(0, 64) || "unknown";
+  }
+  const nextAutoRoute = sanitizeAutoRouteRecord(lastDecision.autoRoute, forbiddenIdPrefixes);
+  if (nextAutoRoute) {
+    cloned.autoRoute = nextAutoRoute;
+  }
+  if (safeDecisionId) {
+    cloned.decisionId = safeDecisionId;
+  } else {
+    delete cloned.decisionId;
+  }
+  if (safeExecution?.routeKey && cloned.routeKey === undefined) {
+    cloned.routeKey = safeExecution.routeKey;
+  }
+  return cloned;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function pickOptionalString(rec: Record<string, unknown>, key: string): string | undefined {
+  const value = rec[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+function pickOptionalNumber(rec: Record<string, unknown>, key: string): number | undefined {
+  const value = rec[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function pickEnumValue<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
+  if (typeof value !== "string") return undefined;
+  return (allowed as readonly string[]).includes(value) ? (value as T) : undefined;
+}
+
+function pickCompactExecution(raw: unknown): ExecutionTraceSummary | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const model = pickOptionalString(raw, "model");
+  if (!model?.trim()) return undefined;
+  return buildExecutionTraceSummary({
+    model,
+    channelLabel: pickOptionalString(raw, "channelLabel"),
+    routeKey: pickOptionalString(raw, "routeKey"),
+    decisionId: pickOptionalString(raw, "decisionId"),
+    selectionSource: pickEnumValue(raw.selectionSource, ROUTE_SELECTION_SOURCES),
+    strategy: pickEnumValue(raw.strategy, ROUTING_STRATEGIES),
+    ttftMs: pickOptionalNumber(raw, "ttftMs"),
+    durationMs: pickOptionalNumber(raw, "durationMs"),
+    inputTokens: pickOptionalNumber(raw, "inputTokens"),
+    outputTokens: pickOptionalNumber(raw, "outputTokens"),
+    cachedInputTokens: pickOptionalNumber(raw, "cachedInputTokens"),
+    reason: pickOptionalString(raw, "reason"),
+    readOnlyRetryable: typeof raw.readOnlyRetryable === "boolean" ? raw.readOnlyRetryable : undefined,
+  });
+}
+
+function buildMinimalEvalMeta(rawMeta: unknown): Record<string, unknown> | null {
+  if (!isPlainRecord(rawMeta)) return null;
+  const minimal: Record<string, unknown> = {};
+  for (const field of MINIMAL_META_SCALAR_FIELDS) {
+    assignSanitizedTextField(minimal, field, rawMeta[field], 160);
+  }
+  for (const field of MINIMAL_META_TRACE_FIELDS) {
+    assignSanitizedIdField(minimal, field, rawMeta[field], 128);
+  }
+  const compactExecution = pickCompactExecution(rawMeta.execution);
+  if (compactExecution) {
+    minimal.execution = compactExecution;
+  }
+  return Object.keys(minimal).length > 0 ? minimal : null;
+}
+
+function fitEvalBodyWithinBudget(
+  body: Record<string, unknown>,
+  redactedContext: Record<string, unknown>,
+): string {
+  const fullJson = JSON.stringify(body);
+  if (Buffer.byteLength(fullJson, "utf8") <= MAX_CONTEXT_BYTES) {
+    return fullJson;
+  }
+  const fallbackContexts: Array<Record<string, unknown>> = [
+    { truncated: true, meta: redactedContext.meta ?? null, decision: redactedContext.decision ?? null },
+    { truncated: true, meta: redactedContext.meta ?? null },
+    { truncated: true, meta: buildMinimalEvalMeta(redactedContext.meta) },
+  ];
+  for (const nextContext of fallbackContexts) {
+    const candidateJson = JSON.stringify({ ...body, capturedContext: nextContext });
+    if (Buffer.byteLength(candidateJson, "utf8") <= MAX_CONTEXT_BYTES) {
+      return candidateJson;
+    }
+  }
+  return JSON.stringify({ ...body, capturedContext: { truncated: true } });
+}
 
 export interface EvalClientDeps {
   controlPlaneUrl: () => string | null;
@@ -39,12 +259,13 @@ export class FeatureEvalClient {
   }
 
   async getAssignments(forceRefresh = false): Promise<FeatureEvalAssignment[]> {
-    const base = this.deps.controlPlaneUrl()?.replace(/\/+$/, "");
+    const rawBase = this.deps.controlPlaneUrl();
+    const base = rawBase ? stripTrailingSlashes(rawBase) : "";
     const token = this.deps.userToken()?.trim();
     if (!base || !token) return [];
     const key = `${base}::${token.slice(-12)}`;
     const now = this.now();
-    if (!forceRefresh && this.cache && this.cache.key === key && now - this.cache.fetchedAt < ASSIGNMENTS_CACHE_TTL_MS) {
+    if (!forceRefresh && this.cache?.key === key && now - this.cache.fetchedAt < ASSIGNMENTS_CACHE_TTL_MS) {
       return this.cache.assignments;
     }
     try {
@@ -65,7 +286,8 @@ export class FeatureEvalClient {
   }
 
   async submitFeedback(rawPayload: unknown): Promise<{ ok: true; id: string; createdAt: number } | { ok: false; status: number; error: string }> {
-    const base = this.deps.controlPlaneUrl()?.replace(/\/+$/, "");
+    const rawBase = this.deps.controlPlaneUrl();
+    const base = rawBase ? stripTrailingSlashes(rawBase) : "";
     const token = this.deps.userToken()?.trim();
     if (!base || !token) {
       return { ok: false, status: 401, error: "Sign in to your feedback backend to submit feature evaluation feedback." };
@@ -84,21 +306,16 @@ export class FeatureEvalClient {
       delete redactedContext.currentMessage;
       delete redactedContext.executionBrief;
     }
-    const body = {
-      ...rest,
-      userComment: redactSensitivePayload(rest.userComment),
-      quickTags: rest.quickTags.map((t) => redactSensitivePayload(t)),
-      contextMode,
-      capturedContext: redactedContext,
-    };
-    const serialized = JSON.stringify(body);
-    if (Buffer.byteLength(serialized, "utf8") > MAX_CONTEXT_BYTES) {
-      body.capturedContext = {
-        truncated: true,
-        meta: redactedContext.meta ?? null,
-        decision: redactedContext.decision ?? null,
-      };
-    }
+    const payloadJson = fitEvalBodyWithinBudget(
+      {
+        ...rest,
+        userComment: sanitizeTextForEval(rest.userComment),
+        quickTags: rest.quickTags.map((t) => sanitizeTextForEval(t)),
+        contextMode,
+        capturedContext: redactedContext,
+      },
+      redactedContext,
+    );
 
     try {
       const res = await this.fetchFn()(`${base}/v1/features/eval-feedback`, {
@@ -107,7 +324,7 @@ export class FeatureEvalClient {
           authorization: `Bearer ${token}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify(body),
+        body: payloadJson,
         signal: AbortSignal.timeout(6_000),
       });
       const jsonBody = (await res.json().catch(() => null)) as { id?: string; createdAt?: number; error?: string } | null;
@@ -134,15 +351,43 @@ export function collectSessionLifecycleContext(input: {
   windowTokens?: number;
   cacheStats?: { input?: number; cachedInput?: number; output?: number };
   recentExchanges: readonly BriefExchange[];
+  messageId?: string;
+  decisionId?: string;
+  execution?: ExecutionTraceSummary;
+  forbiddenIdPrefixes?: readonly string[];
 }): Record<string, unknown> {
+  const safeMessageId = sanitizeTraceId(input.messageId, {
+    maxLength: 128,
+    forbiddenPrefixes: input.forbiddenIdPrefixes,
+  });
+  const sanitizedInputDecisionId = sanitizeTraceId(input.decisionId, {
+    maxLength: 128,
+    forbiddenPrefixes: input.forbiddenIdPrefixes,
+  });
+  const safeExecution = sanitizeExecutionSummaryForEval(
+    input.execution,
+    sanitizedInputDecisionId,
+    input.forbiddenIdPrefixes,
+  );
+  const safeDecisionId = sanitizedInputDecisionId ?? safeExecution?.decisionId;
+  const decisionRecord = buildEvalDecisionRecord(
+    input.snapshot.lastDecision,
+    safeDecisionId,
+    safeExecution,
+    input.forbiddenIdPrefixes,
+  );
+
   const base: Record<string, unknown> = {
     meta: {
-      appVersion: input.appVersion ?? "unknown",
-      releaseVersion: input.releaseVersion,
-      driverKind: input.driverKind,
-      model: input.model,
-      place: input.place,
+      appVersion: sanitizeTextForEval(input.appVersion ?? "").trim() || "unknown",
+      releaseVersion: sanitizeTextForEval(input.releaseVersion).trim() || "unknown",
+      driverKind: sanitizeTextForEval(input.driverKind).trim() || "unknown",
+      model: sanitizeTextForEval(input.model).trim() || "unknown",
+      place: sanitizeTextForEval(input.place).trim() || "unknown",
       targetKind: input.targetKind,
+      ...(safeMessageId ? { messageId: safeMessageId } : {}),
+      ...(safeDecisionId ? { decisionId: safeDecisionId } : {}),
+      ...(safeExecution ? { execution: safeExecution } : {}),
     },
     lifecycle: {
       phase: input.snapshot.phase,
@@ -151,25 +396,29 @@ export function collectSessionLifecycleContext(input: {
       isolatedStatus: input.snapshot.isolatedTask?.status ?? null,
       autoFreshUndone: input.snapshot.autoFresh?.undone ?? null,
     },
-    decision: input.snapshot.lastDecision ?? null,
+    decision: decisionRecord,
     contextStats: {
-      contextTokens: input.contextTokens ?? null,
-      windowTokens: input.windowTokens ?? null,
-      cacheReadInputTokens: input.cacheStats?.cachedInput ?? null,
-      inputTokens: input.cacheStats?.input ?? null,
-      outputTokens: input.cacheStats?.output ?? null,
+      contextTokens: normalizeNullableTokenCount(input.contextTokens),
+      windowTokens: normalizeNullableTokenCount(input.windowTokens),
+      cacheReadInputTokens: normalizeNullableTokenCount(input.cacheStats?.cachedInput),
+      inputTokens: normalizeNullableTokenCount(input.cacheStats?.input),
+      outputTokens: normalizeNullableTokenCount(input.cacheStats?.output),
     },
   };
 
   if (input.contextMode === "full_redacted") {
     base.exchanges = input.recentExchanges.slice(-6).map((ex) => ({
       role: ex.role,
-      text: ex.text.slice(0, 600),
+      text: sanitizeTextForEval(ex.text.slice(0, 600)),
     }));
     if (input.snapshot.isolatedTask) {
-      base.executionBrief = input.snapshot.isolatedTask.brief.slice(0, 1_500);
-      base.isolatedBlocker = input.snapshot.isolatedTask.blockerSummary ?? null;
-      base.isolatedSummary = input.snapshot.isolatedTask.summary ?? null;
+      base.executionBrief = sanitizeTextForEval(input.snapshot.isolatedTask.brief.slice(0, 1_500));
+      base.isolatedBlocker = input.snapshot.isolatedTask.blockerSummary
+        ? sanitizeTextForEval(input.snapshot.isolatedTask.blockerSummary)
+        : null;
+      base.isolatedSummary = input.snapshot.isolatedTask.summary
+        ? sanitizeTextForEval(input.snapshot.isolatedTask.summary)
+        : null;
     }
   }
 

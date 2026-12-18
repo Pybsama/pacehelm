@@ -7,6 +7,7 @@ import type {
   SessionLifecycleToggles,
   ThreadLifecycleSnapshot,
 } from "../shared/contracts";
+import type { ExecutionTraceSummary } from "../shared/execution-trace";
 import { harnessApi } from "./transport";
 
 export interface LifecycleStateResponse {
@@ -137,6 +138,43 @@ export async function undoAutoFresh(
   );
 }
 
+export interface RetryModelSelectionInput {
+  instanceId: string;
+  model: string;
+  variant?: string;
+  effort?: string;
+}
+
+export interface RetryWithModelInput {
+  botId: string;
+  threadId: string;
+  messageId: string;
+  modelSelection: RetryModelSelectionInput;
+  routeKey?: string;
+}
+
+export interface RetryWithModelResponse {
+  ok: boolean;
+  parentId?: string | null;
+  messageId?: string;
+  retryMessageId?: string;
+  branchCreated?: boolean;
+  error?: string;
+  code?: string;
+  reasons?: string[];
+  blockingTools?: string[];
+}
+
+export async function retryWithModel(input: RetryWithModelInput): Promise<RetryWithModelResponse> {
+  return harnessApi<RetryWithModelResponse>(
+    `/api/ext/session-lifecycle/retry-with-model?threadId=${encodeURIComponent(input.threadId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export async function fetchFeatureEvalAssignments(refresh = false): Promise<FeatureEvalAssignment[]> {
   const data = await harnessApi<{ assignments?: FeatureEvalAssignment[] }>(
     `/api/ext/feature-eval/assignments${refresh ? "?refresh=1" : ""}`,
@@ -156,6 +194,9 @@ export async function submitFeatureEvalFeedback(input: {
   quickTags: string[];
   userComment: string;
   previewOnly?: boolean;
+  messageId?: string;
+  decisionId?: string;
+  execution?: ExecutionTraceSummary;
 }): Promise<{ ok?: boolean; id?: string; createdAt?: number; preview?: Record<string, unknown> }> {
   return harnessApi<{ ok?: boolean; id?: string; createdAt?: number; preview?: Record<string, unknown> }>(
     `/api/ext/feature-eval/feedback?threadId=${encodeURIComponent(input.threadId)}`,

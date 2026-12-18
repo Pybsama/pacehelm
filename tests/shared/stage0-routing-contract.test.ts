@@ -9,9 +9,13 @@ import {
   filterByExclusivityGroup,
   formatExecutionTraceLabel,
   fuseRouteStats,
+  redactSensitivePayload,
+  redactSensitiveText,
   sanitizeChannelLabel,
+  sanitizeTraceId,
   scoreRouteCandidates,
   shouldShowExecutionTraceTag,
+  stripEmails,
   type RouteCandidate,
 } from "../../packages/shared/index.ts";
 
@@ -791,5 +795,38 @@ describe("execution trace sanitization and read-only retry eligibility", () => {
         retryCheck: { turnCompleted: true, toolCalls: [] },
       }).readOnlyRetryable,
     ).toBe(false);
+
+    // Stage 1: sanitizeTraceId & stripEmails guard trace metadata against emails, control chars, and secret prefixes
+    expect(stripEmails("pool via alice@example.com / ok")).toBe("pool via  / ok");
+    expect(redactSensitiveText("note for alice@example.com on @media (max-width: 600px)")).toBe(
+      "note for  on @media (max-width: 600px)",
+    );
+    expect(redactSensitivePayload({ nested: { note: "owner: bob@corp.example" } })).toEqual({
+      nested: { note: "owner: " },
+    });
+    expect(sanitizeTraceId("dec_stage1_01")).toBe("dec_stage1_01");
+    expect(sanitizeTraceId("  dec_trimmed  ")).toBe("dec_trimmed");
+    expect(sanitizeTraceId("sk-secret123")).toBeUndefined();
+    expect(sanitizeTraceId("sk_live_secret123")).toBeUndefined();
+    expect(sanitizeTraceId("sk_short")).toBeUndefined();
+    expect(sanitizeTraceId("ghp_1234567890abcdef1234")).toBeUndefined();
+    expect(sanitizeTraceId("alice@example.com")).toBeUndefined();
+    expect(sanitizeTraceId("dec\t1")).toBeUndefined();
+    expect(sanitizeTraceId("\tdec_lead")).toBeUndefined();
+    expect(sanitizeTraceId("dec\u00001")).toBeUndefined();
+    expect(sanitizeTraceId("dec\u001f1")).toBeUndefined();
+    expect(sanitizeTraceId("dec\u007f1")).toBeUndefined();
+    expect(sanitizeTraceId("cust_secret_01", { forbiddenPrefixes: ["cust_"] })).toBeUndefined();
+    expect(sanitizeTraceId("dec_[REDACTED]_1")).toBeUndefined();
+
+    const idSafeSummary = buildExecutionTraceSummary({
+      model: "model-a (alice@example.com)",
+      routeKey: "cust_route_1",
+      decisionId: "sk-1234567890abcdef1234",
+      forbiddenIdPrefixes: ["cust_"],
+    });
+    expect(idSafeSummary.model).toBe("model-a ()");
+    expect(idSafeSummary.routeKey).toBeUndefined();
+    expect(idSafeSummary.decisionId).toBeUndefined();
   });
 });

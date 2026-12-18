@@ -7,6 +7,7 @@ import type {
   FeatureEvalRating,
   FeatureEvalTargetKind,
 } from "../shared/contracts";
+import type { ExecutionTraceSummary } from "../shared/execution-trace";
 import { submitFeatureEvalFeedback } from "./api";
 import { tLifecycle, useLifecycleLocale, type LifecycleLocaleKey } from "./i18n";
 import { getFeatureEvalRegistration, resolveFeatureEvalQuickTags } from "./registry";
@@ -22,6 +23,9 @@ export interface FeatureEvalModalRequest {
   targetKind: FeatureEvalTargetKind;
   botId: string;
   threadId: string;
+  messageId?: string;
+  decisionId?: string;
+  execution?: ExecutionTraceSummary;
   nonce: number;
 }
 
@@ -85,6 +89,9 @@ export function FeatureEvalModalHost() {
       targetKind={req.targetKind}
       botId={req.botId}
       threadId={req.threadId}
+      messageId={req.messageId}
+      decisionId={req.decisionId}
+      execution={req.execution}
       onClose={closeFeatureEvalModal}
     />
   );
@@ -95,6 +102,9 @@ export interface FeatureEvalModalProps {
   targetKind: FeatureEvalTargetKind;
   botId: string;
   threadId: string;
+  messageId?: string;
+  decisionId?: string;
+  execution?: ExecutionTraceSummary;
   onClose: () => void;
 }
 
@@ -136,10 +146,14 @@ export function FeatureEvalModal({
   targetKind,
   botId,
   threadId,
+  messageId,
+  decisionId,
+  execution,
   onClose,
-}: FeatureEvalModalProps) {
+}: Readonly<FeatureEvalModalProps>) {
   useLifecycleLocale();
   const registration = getFeatureEvalRegistration(assignment.featureKey);
+  const resolvedDecisionId = decisionId ?? execution?.decisionId;
 
   const [rating, setRating] = useState<FeatureEvalRating>("good");
   const quickTagKeys = resolveFeatureEvalQuickTags(registration, rating);
@@ -189,6 +203,9 @@ export function FeatureEvalModal({
       quickTags: selectedTags,
       userComment: comment,
       previewOnly: true,
+      ...(messageId ? { messageId } : {}),
+      ...(resolvedDecisionId ? { decisionId: resolvedDecisionId } : {}),
+      ...(execution ? { execution } : {}),
     })
       .then((res) => {
         if (!active) return;
@@ -204,7 +221,18 @@ export function FeatureEvalModal({
     return () => {
       active = false;
     };
-  }, [previewOpen, contextMode, assignment.featureKey, assignment.releaseVersion, targetKind, botId, threadId]);
+  }, [
+    previewOpen,
+    contextMode,
+    assignment.featureKey,
+    assignment.releaseVersion,
+    targetKind,
+    botId,
+    threadId,
+    messageId,
+    resolvedDecisionId,
+    execution,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -275,6 +303,9 @@ export function FeatureEvalModal({
         rating,
         quickTags: activeQuickTags,
         userComment: comment.trim(),
+        ...(messageId ? { messageId } : {}),
+        ...(resolvedDecisionId ? { decisionId: resolvedDecisionId } : {}),
+        ...(execution ? { execution } : {}),
       });
       setSubmitted(true);
     } catch (err) {
