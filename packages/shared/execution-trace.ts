@@ -121,6 +121,78 @@ function matchesForbiddenPrefix(lowerValue: string, prefixes?: readonly string[]
   return false;
 }
 
+const TOKEN_BOUNDARY_CHARS = new Set([
+  " ",
+  "\t",
+  "\n",
+  "\r",
+  "(",
+  ")",
+  "[",
+  "]",
+  "{",
+  "}",
+  "<",
+  ">",
+  "（",
+  "）",
+  "【",
+  "】",
+  "·",
+  ",",
+  ";",
+  "=",
+  ":",
+  "/",
+  "|",
+  '"',
+  "'",
+]);
+
+function normalizeTokenStripPrefixes(prefixes?: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const prefix of DEFAULT_FORBIDDEN_TRACE_ID_PREFIXES) {
+    const trimmed = prefix.trim().toLowerCase();
+    if (trimmed && trimmed !== "bearer") out.push(trimmed);
+  }
+  for (const prefix of prefixes ?? []) {
+    const trimmed = prefix.trim().toLowerCase();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
+}
+
+function tokenHasForbiddenPrefix(lowerToken: string, prefixes: readonly string[]): boolean {
+  for (const prefix of prefixes) {
+    if (lowerToken.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+/** Removes tokens starting with reserved or secret-like prefixes in linear time. */
+function stripForbiddenPrefixTokens(text: string, prefixes?: readonly string[]): string {
+  if (!text) return text;
+  const activePrefixes = normalizeTokenStripPrefixes(prefixes);
+  const chunks: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (TOKEN_BOUNDARY_CHARS.has(text[i]!)) {
+      chunks.push(text[i]!);
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < text.length && !TOKEN_BOUNDARY_CHARS.has(text[i]!)) {
+      i += 1;
+    }
+    const token = text.slice(start, i);
+    if (!tokenHasForbiddenPrefix(token.toLowerCase(), activePrefixes)) {
+      chunks.push(token);
+    }
+  }
+  return chunks.join("");
+}
+
 /** Rejects emails, control characters, redaction markers, and secret-like prefixes from trace identifiers. */
 export function sanitizeTraceId(raw: string | undefined, options?: SanitizeTraceIdOptions): string | undefined {
   if (typeof raw !== "string" || hasControlCharsOrAt(raw)) return undefined;
@@ -129,6 +201,13 @@ export function sanitizeTraceId(raw: string | undefined, options?: SanitizeTrace
   const lower = trimmed.toLowerCase();
   if (lower.includes("[redacted") || matchesForbiddenPrefix(lower, options?.forbiddenPrefixes)) {
     return undefined;
+  }
+  if (lower.includes("::")) {
+    for (const segment of lower.split("::")) {
+      if (matchesForbiddenPrefix(segment.trim(), options?.forbiddenPrefixes)) {
+        return undefined;
+      }
+    }
   }
   if (redactSensitiveText(trimmed) !== trimmed) {
     return undefined;
@@ -245,8 +324,10 @@ function resolveReadOnlyRetryable(input: BuildExecutionTraceSummaryInput): boole
 
 /** Builds a redacted, schema-compliant ExecutionTraceSummary for message attachment and feedback. */
 export function buildExecutionTraceSummary(input: BuildExecutionTraceSummaryInput): ExecutionTraceSummary {
-  const model = redactSensitiveText(input.model).trim().slice(0, 160) || "unknown";
-  const channelLabel = sanitizeChannelLabel(input.channelLabel, 64);
+  const model =
+    redactSensitiveText(stripForbiddenPrefixTokens(input.model, input.forbiddenIdPrefixes)).trim().slice(0, 160) ||
+    "unknown";
+  const channelLabel = sanitizeChannelLabel(stripForbiddenPrefixTokens(input.channelLabel ?? "", input.forbiddenIdPrefixes), 64);
   const routeKey = sanitizeTraceId(input.routeKey, { maxLength: 256, forbiddenPrefixes: input.forbiddenIdPrefixes });
   const decisionId = sanitizeTraceId(input.decisionId, { maxLength: 128, forbiddenPrefixes: input.forbiddenIdPrefixes });
   const ttftMs = normalizeNonNegNumber(input.ttftMs);
@@ -254,7 +335,7 @@ export function buildExecutionTraceSummary(input: BuildExecutionTraceSummaryInpu
   const inputTokens = normalizeNonNegInt(input.inputTokens);
   const outputTokens = normalizeNonNegInt(input.outputTokens);
   const cachedInputTokens = normalizeNonNegInt(input.cachedInputTokens);
-  const reason = sanitizeChannelLabel(input.reason, 160);
+  const reason = sanitizeChannelLabel(stripForbiddenPrefixTokens(input.reason ?? "", input.forbiddenIdPrefixes), 160);
   const readOnlyRetryable = resolveReadOnlyRetryable(input);
 
   return {

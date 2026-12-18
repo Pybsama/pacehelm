@@ -12,9 +12,11 @@ import {
   configureHarnessUi,
   FeatureEvalModalHost,
   formatIsolatedStep,
+  GroupManagedRoutingControl,
   HarnessModelMenuRow,
   IsolatedTaskCard,
   LIFECYCLE_LOCALE_PACKS,
+  LocalUsageSummaryRow,
   normalizeLifecycleLocale,
   ReplyExecutionBadge,
   resetFeatureEvalModalForTest,
@@ -101,6 +103,45 @@ function LifecycleI18nSurface({ botId, threadId, messageId }: { botId: string; t
     "section",
     null,
     createElement(HarnessModelMenuRow, { botId, threadId }),
+    createElement(GroupManagedRoutingControl, {
+      value: { enabled: true, strategy: "quality" },
+      onChange: () => {},
+    }),
+    createElement(LocalUsageSummaryRow, {
+      externalUsageUrl: "https://provider.example.com/usage",
+      now: 1_800_000_000_000,
+      snapshot: {
+        instanceId: "inst-demo",
+        collectedAt: 1_800_000_000_000,
+        windows: {
+          fiveHour: {
+            turnCount: 3,
+            inputTokens: 400,
+            outputTokens: 120,
+            cachedInputTokens: 50,
+            rateLimitHits: 1,
+            lastCallAt: 1_799_999_990_000,
+          },
+          twentyFourHour: {
+            turnCount: 8,
+            inputTokens: 1_200,
+            outputTokens: 320,
+            cachedInputTokens: 100,
+            rateLimitHits: 1,
+            lastCallAt: 1_799_999_990_000,
+          },
+        },
+        cooldown: {
+          active: true,
+          status: "cooling_down",
+          limitedAt: 1_799_999_990_000,
+          retryAfterAt: 1_800_000_120_000,
+          remainingMs: 120_000,
+          confidence: "estimated",
+          consecutiveHits: 2,
+        },
+      },
+    }),
     createElement(ClarifyingBadge, { botId, threadId }),
     createElement(IsolatedTaskCard, { botId, threadId }),
     createElement(AutoFreshActions, { botId, threadId, messageId }),
@@ -260,7 +301,7 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
     };
 
     const enKeys = Object.keys(diskPacks.en);
-    expect(enKeys).toHaveLength(102);
+    expect(enKeys).toHaveLength(128);
 
     for (const locale of SUPPORTED_LIFECYCLE_LOCALES) {
       const pack = diskPacks[locale];
@@ -382,6 +423,9 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
       expectSelectorsContain(host.container, [
         ['[data-testid="clarifying-badge"]', "只读规划中"],
         ["[data-harness-toggle]", "智能编排"],
+        ['[data-testid="group-managed-routing-control"]', "部门智能编排"],
+        ['[data-testid="local-usage-summary-row"]', "本机已记录调用量"],
+        ['[data-testid="local-usage-external-link"]', "前往网页端查看用量"],
       ]);
 
       // Legacy "zh-CN" -> zh-Hans
@@ -410,6 +454,12 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
         ["[data-harness-toggle]", "智慧編排"],
         ['[data-testid="reply-execution-toggle"]', "gpt-4.1 · ChannelA"],
         ['[data-testid="retry-menu-label"]', "換模型重試"],
+        ['[data-testid="group-managed-routing-control"]', "部門智慧編排"],
+        ['[data-testid="group-routing-strategy-quality"]', "品質優先"],
+        ['[data-testid="local-usage-summary-row"]', "本機已記錄呼叫量"],
+        ['[data-testid="local-usage-cooldown"]', "限流冷卻中 · 約 2m 後恢復"],
+        ['[data-testid="local-usage-cooldown-estimated"]', "依本機 429 記錄推估恢復時間"],
+        ['[data-testid="local-usage-external-link"]', "前往網頁端檢視用量"],
       ]);
       await act(async () =>
         (host.container.querySelector('[data-testid="reply-execution-toggle"]') as HTMLButtonElement).click(),

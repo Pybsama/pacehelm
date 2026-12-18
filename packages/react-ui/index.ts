@@ -84,8 +84,10 @@ export { formatIsolatedStep, IsolatedTaskCard } from "./IsolatedTaskCard";
 export {
   abandonIsolatedTask,
   acceptIsolatedTask,
+  clearBotLifecycleOverride,
   fetchFeatureEvalAssignments,
   fetchLifecycleState,
+  fetchLocalUsageSummary,
   retryWithModel,
   reverifyIsolatedTask,
   setBotLifecycleEnabled,
@@ -94,11 +96,23 @@ export {
   submitFeatureEvalFeedback,
   undoAutoFresh,
   updateLifecycleToggles,
+  type BotLifecycleToggleResponse,
+  type LifecycleStateResponse,
   type RetryModelSelectionInput,
   type RetryWithModelInput,
   type RetryWithModelResponse,
 } from "./api";
+export {
+  GroupManagedRoutingControl,
+  type GroupManagedRoutingControlProps,
+  type GroupManagedRoutingValue,
+} from "./GroupManagedRoutingControl";
 export { HarnessModelMenuRow, PaceGateModelMenuRow } from "./HarnessModelMenuRow";
+export {
+  formatCooldownDuration,
+  LocalUsageSummaryRow,
+  type LocalUsageSummaryRowProps,
+} from "./LocalUsageSummaryRow";
 export {
   activeLifecycleLocale,
   LIFECYCLE_LOCALE_PACKS,
@@ -123,10 +137,14 @@ export {
 export {
   applyLifecycleRuntimeEvent,
   getBotLifecycleEnabled,
+  getBotLifecycleOverride,
+  getBotManagedRouting,
   getThreadLifecycleSnapshot,
   hydrateBotLifecycleEnabled,
   hydrateThreadLifecycle,
+  invalidateLifecycleBotCache,
   isBotLifecycleSaving,
+  resetBotLifecycleToGroup,
   resetLifecycleClientStateForTest,
   setBotLifecycleEnabledLocal,
   setThreadLifecycleSnapshot,

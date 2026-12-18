@@ -80,3 +80,26 @@ it("validates window identity, bounds and complete inputs", () => {
   expect(run(103).windows[0].resetsAt).toBe(110);
   expect(() => run(Number.MAX_SAFE_INTEGER)).toThrow(RangeError);
 });
+
+it("rejects invalid policy values and enforces reserve=capacity, low remaining, and ordered critical bypass", () => {
+  expect(() => replayQuota(0, [short], [], "invalid" as never)).toThrow(RangeError);
+
+  const fullReserve = { pool: "x", capacity: 3, reserve: 3, remaining: 3, periodMs: 10, resetsAt: 10 };
+  const lowRemaining = { pool: "x", capacity: 4, reserve: 2, remaining: 1, periodMs: 10, resetsAt: 10 };
+  const nonCritical = replayQuota(0, [fullReserve], [{ at: 0, choices: [x] }], "ordered");
+  expect(nonCritical.decisions).toEqual([null]);
+  expect(nonCritical.blocked).toBe(1);
+
+  const critical = replayQuota(0, [fullReserve], [{ at: 0, choices: [x], critical: true }], "ordered");
+  expect(critical.decisions).toEqual(["one"]);
+  expect(critical.windows[0].remaining).toBe(2);
+
+  const belowReserve = replayQuota(
+    0,
+    [lowRemaining],
+    [{ at: 0, choices: [x] }, { at: 0, choices: [x], critical: true }],
+    "ordered",
+  );
+  expect(belowReserve.decisions).toEqual([null, "one"]);
+  expect(belowReserve.windows[0].remaining).toBe(0);
+});

@@ -2429,6 +2429,11 @@ describe("Signal-Decision Router & PaceGateHostAdapter", () => {
 
     await invoke(lc2, "POST", "/api/ext/session-lifecycle/toggle?botId=botA", { admin: true }, { botId: "botA", enabled: true });
     expect(lc2.store.isBotEnabled("botA")).toBe(true);
+    expect(lc2.store.getBotOverrides()).toEqual({ botB: true, botA: true });
+
+    await invoke(lc2, "POST", "/api/ext/session-lifecycle/toggle?botId=botA", { admin: true }, { botId: "botA", clearOverride: true });
+    await invoke(lc2, "POST", "/api/ext/session-lifecycle/toggle?botId=botB", { admin: true }, { botId: "botB", clearOverride: true });
+    expect(lc2.store.isBotEnabled("botA")).toBe(true);
     expect(lc2.store.getBotOverrides()).toEqual({});
   });
 

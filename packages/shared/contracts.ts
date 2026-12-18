@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { ExecutionTraceSummary } from "./execution-trace.ts";
+import type { InstanceLocalUsageSnapshot } from "./local-usage.ts";
+import type { ManagedRoutingStateView } from "./managed-routing.ts";
 import type {
   AutoRouteDecision,
   ExecutionKind,
@@ -346,6 +348,11 @@ export interface HarnessHostAdapter {
   getRecentExchanges(threadId: string): Array<{ role: "user" | "assistant"; text: string }>;
   getMessageExecution?(botId: string, threadId: string, messageId: string): ExecutionTraceSummary | undefined;
   retryReadOnlyReply?(input: RetryReadOnlyReplyInput): Promise<RetryReadOnlyReplyResult>;
+  getManagedRoutingConfig?(botId: string, threadId?: string): ManagedRoutingStateView | null | undefined;
+  getLocalUsageSnapshots?(
+    instanceId?: string,
+  ): readonly InstanceLocalUsageSnapshot[] | Promise<readonly InstanceLocalUsageSnapshot[]>;
+  canReadLocalUsage?(auth: unknown): boolean;
   forbiddenEvalIdPrefixes?: readonly string[];
   hasWorkspaceDiff(botId: string, threadId: string): boolean;
   getWorkspaceDir?(botId: string, threadId: string): string | undefined;
@@ -381,6 +388,8 @@ export interface HarnessHostAdapter {
     decision?: SessionLifecycleDecision;
     botId?: string;
     botEnabled?: boolean;
+    botOverride?: boolean | null;
+    managedRouting?: ManagedRoutingStateView;
   }): void;
 }
 

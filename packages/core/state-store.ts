@@ -96,19 +96,29 @@ export class SessionLifecycleStore {
 
   isBotEnabled(botId?: string): boolean {
     if (!this.data.toggles.enabled) return false;
-    if (botId && typeof this.data.botEnabled[botId] === "boolean") {
+    if (botId && Object.hasOwn(this.data.botEnabled, botId) && typeof this.data.botEnabled[botId] === "boolean") {
       return this.data.botEnabled[botId];
     }
     return true;
   }
 
   setBotEnabled(botId: string, enabled: boolean): boolean {
-    if (enabled) {
-      delete this.data.botEnabled[botId];
-    } else {
-      this.data.botEnabled[botId] = false;
-    }
+    this.data.botEnabled[botId] = enabled;
     this.persist();
+    return this.isBotEnabled(botId);
+  }
+
+  getBotOverride(botId?: string): boolean | undefined {
+    if (!botId || !Object.hasOwn(this.data.botEnabled, botId)) return undefined;
+    const val = this.data.botEnabled[botId];
+    return typeof val === "boolean" ? val : undefined;
+  }
+
+  clearBotOverride(botId: string): boolean {
+    if (Object.hasOwn(this.data.botEnabled, botId)) {
+      delete this.data.botEnabled[botId];
+      this.persist();
+    }
     return this.isBotEnabled(botId);
   }
 

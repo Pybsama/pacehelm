@@ -10,9 +10,16 @@ import {
   configureHarnessUi,
   FeatureEvalModalHost,
   FeatureEvalTrigger,
+  formatCooldownDuration,
   formatIsolatedStep,
+  getBotManagedRouting,
+  GroupManagedRoutingControl,
   HarnessModelMenuRow,
+  hydrateBotLifecycleEnabled,
+  hydrateThreadLifecycle,
+  invalidateLifecycleBotCache,
   IsolatedTaskCard,
+  LocalUsageSummaryRow,
   registerFeatureEval,
   ReplyExecutionBadge,
   resetFeatureEvalModalForTest,
@@ -24,6 +31,7 @@ import {
   setFeatureEvalAssignments,
   setHarnessLocale,
   setThreadLifecycleSnapshot,
+  toggleBotLifecycleEnabled,
   useMessageEvalAction,
   useReadOnlyRetryAction,
 } from "../../packages/react-ui";
@@ -71,6 +79,31 @@ function installMockApi() {
         if (apiFixture.toggleError) {
           throw new Error("toggle failed");
         }
+        const botId = String(body?.botId ?? params.get("botId") ?? "");
+        if (body?.clearOverride === true) {
+          return {
+            toggles: {
+              enabled: true,
+              clarify: true,
+              isolatedExec: true,
+              verify: true,
+              warmCompact: true,
+              autoFresh: true,
+              autoRoute: true,
+            },
+            botId,
+            botEnabled: true,
+            botOverride: null,
+            managedRouting: {
+              managed: true,
+              strategy: "quality",
+              source: "department",
+              overridden: false,
+              groupManaged: true,
+              groupStrategy: "quality",
+            },
+          };
+        }
         return {
           toggles: {
             enabled: true,
@@ -81,8 +114,9 @@ function installMockApi() {
             autoFresh: true,
             autoRoute: true,
           },
-          botId: String(body?.botId ?? params.get("botId") ?? ""),
+          botId,
           botEnabled: Boolean(body?.enabled),
+          botOverride: Boolean(body?.enabled),
         };
       }
       if (pathname === "/api/ext/feature-eval/assignments") {
@@ -917,5 +951,208 @@ describe("pacegate react-ui", () => {
         execution: manualExec,
       },
     });
+  });
+
+  it("renders group routing inheritance, bot override reset, cache invalidation, GroupManagedRoutingControl & LocalUsageSummaryRow", async () => {
+    setHarnessLocale("zh-Hans");
+    apiFixture.stateResponses.set("bot-dept-1", {
+      toggles: { enabled: true },
+      metrics: {},
+      botId: "bot-dept-1",
+      botEnabled: true,
+      botOverride: null,
+      managedRouting: {
+        managed: true,
+        strategy: "quality",
+        source: "department",
+        overridden: false,
+        groupManaged: true,
+        groupStrategy: "quality",
+      },
+    });
+
+    await act(async () => {
+      root.render(createElement(HarnessModelMenuRow, { botId: "bot-dept-1", threadId: "t-dept-1" }));
+    });
+    expect(container.querySelector('[data-testid="harness-routing-inheritance"]')?.textContent).toBe("跟随部门 · 质量优先");
+    expect(container.querySelector('[data-testid="harness-reset-to-group"]')).toBeNull();
+
+    // Update mock server response and bust 30s client TTL via invalidateLifecycleBotCache
+    apiFixture.stateResponses.set("bot-dept-1", {
+      toggles: { enabled: true },
+      metrics: {},
+      botId: "bot-dept-1",
+      botEnabled: false,
+      botOverride: false,
+      managedRouting: {
+        managed: false,
+        strategy: "balanced",
+        source: "off",
+        overridden: true,
+        groupManaged: true,
+        groupStrategy: "quality",
+      },
+    });
+    await act(async () => {
+      invalidateLifecycleBotCache("bot-dept-1");
+    });
+    expect(container.querySelector('[data-testid="harness-routing-overridden"]')?.textContent).toBe("已单独覆盖");
+    const resetBtn = container.querySelector('[data-testid="harness-reset-to-group"]') as HTMLButtonElement;
+    expect(resetBtn.textContent).toBe("恢复跟随部门");
+
+    await act(async () => {
+      resetBtn.click();
+    });
+    expect(apiFixture.calls.at(-1)).toMatchObject({
+      path: "/api/ext/session-lifecycle/toggle?botId=bot-dept-1&threadId=t-dept-1",
+      body: { botId: "bot-dept-1", threadId: "t-dept-1", clearOverride: true },
+    });
+    expect(container.querySelector('[data-testid="harness-routing-inheritance"]')?.textContent).toBe("跟随部门 · 质量优先");
+
+    // Controlled GroupManagedRoutingControl hides picker when OFF and emits strategy changes when ON
+    const groupChanges: Array<{ enabled: boolean; strategy?: string }> = [];
+    await act(async () => {
+      root.render(
+        createElement(GroupManagedRoutingControl, {
+          value: { enabled: false, strategy: "balanced" },
+          onChange: (next) => groupChanges.push(next),
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="group-routing-strategy-picker"]')).toBeNull();
+    await act(async () => {
+      (container.querySelector('[data-testid="group-managed-routing-toggle"]') as HTMLButtonElement).click();
+    });
+    expect(groupChanges.at(-1)).toEqual({ enabled: true, strategy: "balanced" });
+
+    await act(async () => {
+      root.render(
+        createElement(GroupManagedRoutingControl, {
+          value: { enabled: true, strategy: "balanced" },
+          onChange: (next) => groupChanges.push(next),
+        }),
+      );
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="group-routing-strategy-speed"]') as HTMLButtonElement).click();
+    });
+    expect(groupChanges.at(-1)).toEqual({ enabled: true, strategy: "speed" });
+
+    // LocalUsageSummaryRow renders safe external link even when snapshot is null, and rejects unsafe URLs
+    setHarnessLocale("en");
+    await act(async () => {
+      root.render(
+        createElement(LocalUsageSummaryRow, {
+          snapshot: null,
+          externalUsageUrl: "https://provider.example.com/usage",
+        }),
+      );
+    });
+    const link = container.querySelector('[data-testid="local-usage-external-link"]') as HTMLAnchorElement;
+    expect(link.href).toBe("https://provider.example.com/usage");
+    expect(link.textContent).toBe("Open provider usage page");
+
+    await act(async () => {
+      root.render(
+        createElement(LocalUsageSummaryRow, {
+          snapshot: null,
+          externalUsageUrl: "javascript:alert(1)",
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="local-usage-summary-row"]')).toBeNull();
+    expect(formatCooldownDuration(45_000)).toBe("45s");
+    expect(formatCooldownDuration(4_500_000)).toBe("1h 15m");
+  });
+
+  it("isolates per-bot cache invalidation races, guards optimistic override, and hides expired cooldown badges", async () => {
+    setHarnessLocale("en");
+
+    // 1. Expired explicit retryAfterAt hides cooldown badge while unknown recovery still renders it
+    const expiredSnap = {
+      instanceId: "inst-cool",
+      collectedAt: 1_000,
+      windows: {
+        fiveHour: { turnCount: 1, inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, rateLimitHits: 1, lastCallAt: 1_000 },
+        twentyFourHour: { turnCount: 1, inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, rateLimitHits: 1, lastCallAt: 1_000 },
+      },
+      cooldown: {
+        active: true,
+        status: "cooling_down" as const,
+        limitedAt: 1_000,
+        retryAfterAt: 5_000,
+        remainingMs: 4_000,
+        confidence: "provider_header" as const,
+        consecutiveHits: 1,
+      },
+    };
+    await act(async () => {
+      root.render(createElement(LocalUsageSummaryRow, { snapshot: expiredSnap, now: 5_000 }));
+    });
+    expect(container.querySelector('[data-testid="local-usage-cooldown"]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        createElement(LocalUsageSummaryRow, {
+          snapshot: { ...expiredSnap, cooldown: { ...expiredSnap.cooldown, retryAfterAt: null, remainingMs: null, confidence: "unknown" } },
+          now: 5_000,
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="local-usage-cooldown"]')).not.toBeNull();
+
+    // 2. Per-bot cache invalidation isolates unrelated in-flight hydrations and blocks stale thread hydration writes
+    const resolvers = new Map<string, (val: unknown) => void>();
+    configureHarnessUi({
+      api: vi.fn((path: string) => new Promise((resolve) => resolvers.set(path, resolve))) as never,
+    });
+    const pBotA = hydrateBotLifecycleEnabled("bot-a", undefined, true);
+    const pBotB = hydrateBotLifecycleEnabled("bot-b", undefined, true);
+    const pThread = hydrateThreadLifecycle("th-race", true);
+    invalidateLifecycleBotCache("bot-a");
+
+    resolvers.get("/api/ext/session-lifecycle/state?botId=bot-a")?.({
+      toggles: { enabled: true },
+      botId: "bot-a",
+      botEnabled: false,
+      managedRouting: { managed: false, strategy: "balanced", source: "off", overridden: false },
+    });
+    resolvers.get("/api/ext/session-lifecycle/state?botId=bot-b")?.({
+      toggles: { enabled: true },
+      botId: "bot-b",
+      botEnabled: true,
+      managedRouting: { managed: true, strategy: "speed", source: "department", overridden: false, groupManaged: true, groupStrategy: "speed" },
+    });
+    resolvers.get("/api/ext/session-lifecycle/state?threadId=th-race")?.({
+      toggles: { enabled: true },
+      botId: "bot-a",
+      botEnabled: false,
+      managedRouting: { managed: false, strategy: "balanced", source: "off", overridden: false },
+    });
+    await act(async () => {
+      await Promise.all([pBotA, pBotB, pThread]);
+    });
+    expect(getBotManagedRouting("bot-a")).toBeNull();
+    expect(getBotManagedRouting("bot-b")?.strategy).toBe("speed");
+
+    // 3. Optimistic toggle with unconfigured group (groupManaged === undefined) keeps overridden=false on disable
+    const pUnconf = hydrateBotLifecycleEnabled("bot-unconf", undefined, true);
+    resolvers.get("/api/ext/session-lifecycle/state?botId=bot-unconf")?.({
+      toggles: { enabled: true },
+      botId: "bot-unconf",
+      botEnabled: true,
+      botOverride: null,
+      managedRouting: { managed: true, strategy: "balanced", source: "bot", overridden: false },
+    });
+    await pUnconf;
+    const togglePromise = toggleBotLifecycleEnabled("bot-unconf", false);
+    expect(getBotManagedRouting("bot-unconf")?.overridden).toBe(false);
+    resolvers.get("/api/ext/session-lifecycle/toggle?botId=bot-unconf")?.({
+      toggles: { enabled: true },
+      botId: "bot-unconf",
+      botEnabled: false,
+      botOverride: false,
+    });
+    await togglePromise;
   });
 });

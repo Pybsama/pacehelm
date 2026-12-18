@@ -19,6 +19,15 @@ import {
   sanitizeTraceId,
   type ExecutionTraceSummary,
 } from "../shared/execution-trace.ts";
+import {
+  InstanceLocalUsageSnapshotSchema,
+  type InstanceLocalUsageSnapshot,
+} from "../shared/local-usage.ts";
+import {
+  ManagedRoutingStateViewSchema,
+  resolveManagedRoutingPolicy,
+  type ManagedRoutingStateView,
+} from "../shared/managed-routing.ts";
 import { collectSessionLifecycleContext, FeatureEvalClient } from "./eval-client.ts";
 import {
   SessionLifecycleJudgeClient,
@@ -53,6 +62,11 @@ export interface SessionLifecycleHostDeps {
   getRecentExchanges: (threadId: string) => BriefExchange[];
   getMessageExecution?: (botId: string, threadId: string, messageId: string) => ExecutionTraceSummary | undefined;
   retryReadOnlyReply?: (input: RetryReadOnlyReplyInput) => Promise<RetryReadOnlyReplyResult>;
+  getManagedRoutingConfig?: (botId: string, threadId?: string) => ManagedRoutingStateView | null | undefined;
+  getLocalUsageSnapshots?: (
+    instanceId?: string,
+  ) => readonly InstanceLocalUsageSnapshot[] | Promise<readonly InstanceLocalUsageSnapshot[]>;
+  canReadLocalUsage?: (auth: unknown) => boolean;
   forbiddenEvalIdPrefixes?: readonly string[];
   getThreadMeta: (botId: string, threadId: string) => {
     driverKind: string;
@@ -100,6 +114,8 @@ export interface SessionLifecycleHostDeps {
     decision?: SessionLifecycleDecision;
     botId?: string;
     botEnabled?: boolean;
+    botOverride?: boolean | null;
+    managedRouting?: ManagedRoutingStateView;
   }) => void;
   onDecisionLog?: (row: {
     seam: string;
@@ -133,9 +149,10 @@ export type ExtensionRouteArgs = {
 };
 
 const ToggleBodySchema = z.strictObject({
-  botId: z.string().min(1).max(200).optional(),
-  threadId: z.string().min(1).max(200).optional(),
+  botId: z.string().trim().min(1).max(200).optional(),
+  threadId: z.string().trim().min(1).max(200).optional(),
   enabled: z.boolean().optional(),
+  clearOverride: z.boolean().optional(),
   clarify: z.boolean().optional(),
   isolatedExec: z.boolean().optional(),
   verify: z.boolean().optional(),
@@ -150,6 +167,13 @@ const ThreadActionBodySchema = z.strictObject({
 });
 
 export const SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH = "/api/ext/session-lifecycle/retry-with-model" as const;
+export const SESSION_LIFECYCLE_LOCAL_USAGE_PATH = "/api/ext/session-lifecycle/local-usage" as const;
+
+/** Read-only PaceGate lifecycle extension route paths exposed for proxy allowlists. */
+export const PACEGATE_LIFECYCLE_READ_EXT_ROUTES: readonly string[] = [
+  "/api/ext/session-lifecycle/state",
+  SESSION_LIFECYCLE_LOCAL_USAGE_PATH,
+] as const;
 
 /** Canonical stateless PaceGate lifecycle & evaluation extension route paths. */
 export const PACEGATE_LIFECYCLE_EXT_ROUTES: readonly string[] = [
@@ -162,6 +186,7 @@ export const PACEGATE_LIFECYCLE_EXT_ROUTES: readonly string[] = [
   "/api/ext/session-lifecycle/verify-isolated",
   "/api/ext/session-lifecycle/undo-fresh",
   SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH,
+  SESSION_LIFECYCLE_LOCAL_USAGE_PATH,
   "/api/ext/feature-eval/feedback",
 ] as const;
 
@@ -323,6 +348,74 @@ async function handleRetryWithModelRoute(
   }
 }
 
+function readHostManagedRoutingConfig(
+  deps: SessionLifecycleHostDeps,
+  botId: string,
+  threadId?: string,
+): ManagedRoutingStateView | undefined {
+  if (!deps.getManagedRoutingConfig) return undefined;
+  try {
+    const raw = deps.getManagedRoutingConfig(botId, threadId);
+    if (!raw) return undefined;
+    const parsed = ManagedRoutingStateViewSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveEffectiveBotState(
+  deps: SessionLifecycleHostDeps,
+  store: SessionLifecycleStore,
+  botId: string,
+  threadId?: string,
+): {
+  botEnabled: boolean;
+  botOverride: boolean | null;
+  managedRouting?: ManagedRoutingStateView;
+} {
+  const rawOverride = store.getBotOverride(botId);
+  const botOverride = typeof rawOverride === "boolean" ? rawOverride : null;
+  let managedRouting = readHostManagedRoutingConfig(deps, botId, threadId);
+  const globalEnabled = store.getToggles().enabled;
+  if (!globalEnabled && managedRouting?.managed) {
+    managedRouting = { ...managedRouting, managed: false, source: "off" };
+  }
+  let botEnabled = false;
+  if (globalEnabled) {
+    botEnabled = managedRouting ? managedRouting.managed : store.isBotEnabled(botId);
+  }
+  return {
+    botEnabled,
+    botOverride,
+    ...(managedRouting ? { managedRouting } : {}),
+  };
+}
+
+function resolveEffectiveLifecycleEnabled(
+  deps: SessionLifecycleHostDeps,
+  store: SessionLifecycleStore,
+  botId: string,
+  threadId?: string,
+): boolean {
+  const toggles = store.getToggles();
+  if (!toggles.enabled) return false;
+  const managedRouting = readHostManagedRoutingConfig(deps, botId, threadId);
+  if (!managedRouting) return store.isBotEnabled(botId);
+  if (toggles.autoRoute) return managedRouting.managed;
+  if (managedRouting.groupManaged !== undefined) {
+    return resolveManagedRoutingPolicy({
+      globalEnabled: true,
+      groupConfig: {
+        managed: managedRouting.groupManaged,
+        ...(managedRouting.groupStrategy ? { strategy: managedRouting.groupStrategy } : {}),
+      },
+      botOverride: store.getBotOverride(botId),
+    }).managed;
+  }
+  return store.isBotEnabled(botId);
+}
+
 function handleStateRoute(
   deps: SessionLifecycleHostDeps,
   store: SessionLifecycleStore,
@@ -335,11 +428,72 @@ function handleStateRoute(
   if (threadId) {
     snapshot = botId ? engine.reconcileDeadWorker(botId, threadId) : store.getThread(threadId);
   }
+  const effective = botId ? resolveEffectiveBotState(deps, store, botId, threadId) : null;
   return ctx.json(ctx.res, 200, {
     toggles: store.getToggles(),
     metrics: store.getMetrics(),
-    ...(botId ? { botId, botEnabled: store.isBotEnabled(botId) } : {}),
+    ...(botId && effective
+      ? {
+          botId,
+          botEnabled: effective.botEnabled,
+          botOverride: effective.botOverride,
+          ...(effective.managedRouting ? { managedRouting: effective.managedRouting } : {}),
+        }
+      : {}),
     ...(snapshot ? { snapshot } : {}),
+  });
+}
+
+function isAuthorizedForLocalUsage(
+  deps: SessionLifecycleHostDeps,
+  auth: unknown,
+  queryBotId?: string,
+): boolean {
+  if (auth === null || auth === undefined) return false;
+  if (deps.canReadLocalUsage && !deps.canReadLocalUsage(auth)) return false;
+  if (queryBotId && !deps.mayChat(auth, queryBotId)) return false;
+  return true;
+}
+
+async function loadSanitizedLocalUsageSnapshots(
+  deps: SessionLifecycleHostDeps,
+  requestedInstanceId?: string,
+): Promise<InstanceLocalUsageSnapshot[]> {
+  if (!deps.getLocalUsageSnapshots) return [];
+  let rawSnapshots: readonly InstanceLocalUsageSnapshot[] = [];
+  try {
+    rawSnapshots = (await deps.getLocalUsageSnapshots(requestedInstanceId)) ?? [];
+  } catch {
+    return [];
+  }
+  const instances: InstanceLocalUsageSnapshot[] = [];
+  for (const item of rawSnapshots) {
+    const parsed = InstanceLocalUsageSnapshotSchema.safeParse(item);
+    if (!parsed.success) continue;
+    const safeInstanceId = sanitizeTraceId(parsed.data.instanceId, {
+      maxLength: 128,
+      forbiddenPrefixes: deps.forbiddenEvalIdPrefixes,
+    });
+    if (!safeInstanceId) continue;
+    if (requestedInstanceId && safeInstanceId !== requestedInstanceId) continue;
+    instances.push({ ...parsed.data, instanceId: safeInstanceId });
+  }
+  return instances;
+}
+
+async function handleLocalUsageRoute(
+  deps: SessionLifecycleHostDeps,
+  ctx: RouteAuthResponseCtx & { url: URL },
+): Promise<boolean> {
+  const queryBotId = ctx.url.searchParams.get("botId")?.trim() || undefined;
+  if (!isAuthorizedForLocalUsage(deps, ctx.auth, queryBotId)) {
+    return ctx.json(ctx.res, 403, { error: "Forbidden." });
+  }
+  const requestedInstanceId = ctx.url.searchParams.get("instanceId")?.trim() || undefined;
+  const instances = await loadSanitizedLocalUsageSnapshots(deps, requestedInstanceId);
+  return ctx.json(ctx.res, 200, {
+    collectedAt: Date.now(),
+    instances,
   });
 }
 
@@ -366,15 +520,19 @@ function handleBotToggle(
   store: SessionLifecycleStore,
   engine: SessionLifecycleEngine,
   target: { botId: string; threadId?: string },
-  enabled: unknown,
+  body: { enabled?: boolean; clearOverride?: boolean },
   ctx: RouteAuthResponseCtx,
 ): boolean {
   if (!deps.mayChat(ctx.auth, target.botId)) return ctx.json(ctx.res, 403, { error: "Forbidden." });
-  if (typeof enabled !== "boolean") {
+  if (body.clearOverride === true) {
+    store.clearBotOverride(target.botId);
+  } else if (typeof body.enabled === "boolean") {
+    store.setBotEnabled(target.botId, body.enabled);
+  } else {
     return ctx.json(ctx.res, 400, { error: "Missing boolean enabled flag for bot toggle." });
   }
-  const botEnabled = store.setBotEnabled(target.botId, enabled);
-  if (!botEnabled && target.threadId && store.getThread(target.threadId).phase === "clarifying") {
+  const effective = resolveEffectiveBotState(deps, store, target.botId, target.threadId);
+  if (!effective.botEnabled && target.threadId && store.getThread(target.threadId).phase === "clarifying") {
     engine.skipClarify(target.threadId);
   }
   if (target.threadId) {
@@ -382,10 +540,18 @@ function handleBotToggle(
       type: "lifecycle.bot_toggle",
       threadId: target.threadId,
       botId: target.botId,
-      botEnabled,
+      botEnabled: effective.botEnabled,
+      botOverride: effective.botOverride,
+      ...(effective.managedRouting ? { managedRouting: effective.managedRouting } : {}),
     });
   }
-  return ctx.json(ctx.res, 200, { toggles: store.getToggles(), botId: target.botId, botEnabled });
+  return ctx.json(ctx.res, 200, {
+    toggles: store.getToggles(),
+    botId: target.botId,
+    botEnabled: effective.botEnabled,
+    botOverride: effective.botOverride,
+    ...(effective.managedRouting ? { managedRouting: effective.managedRouting } : {}),
+  });
 }
 
 async function handleToggleRoute(
@@ -405,12 +571,15 @@ async function handleToggleRoute(
       store,
       engine,
       { botId: target.botId, threadId: target.threadId },
-      body.data.enabled,
+      { enabled: body.data.enabled, clearOverride: body.data.clearOverride },
       ctx,
     );
   }
+  if (body.data.clearOverride !== undefined) {
+    return ctx.json(ctx.res, 400, { error: "clearOverride requires botId or threadId." });
+  }
   if (!deps.isOwnerOrAdmin(ctx.auth)) return ctx.json(ctx.res, 403, { error: "Forbidden." });
-  const { botId: _botId, threadId: _threadId, ...globalPatch } = body.data;
+  const { botId: _botId, threadId: _threadId, clearOverride: _clearOverride, ...globalPatch } = body.data;
   const toggles: SessionLifecycleToggles = store.updateToggles(globalPatch);
   return ctx.json(ctx.res, 200, { toggles });
 }
@@ -478,13 +647,22 @@ function resolveEvalExecutionAttribution(
       decisionId: execution?.decisionId,
     };
   }
-  const safeClientExecDecisionId = sanitizeTraceId(data.execution?.decisionId, {
+  const sanitizedClientExec = data.execution
+    ? ExecutionTraceSummarySchema.safeParse(
+        buildExecutionTraceSummary({
+          ...data.execution,
+          forbiddenIdPrefixes: deps.forbiddenEvalIdPrefixes,
+        }),
+      )
+    : undefined;
+  const execution = sanitizedClientExec?.success ? sanitizedClientExec.data : undefined;
+  const safeInputDecisionId = sanitizeTraceId(data.decisionId, {
     maxLength: 128,
     forbiddenPrefixes: deps.forbiddenEvalIdPrefixes,
   });
   return {
-    execution: data.execution,
-    decisionId: safeClientExecDecisionId ?? data.decisionId,
+    execution,
+    decisionId: execution?.decisionId ?? safeInputDecisionId,
   };
 }
 
@@ -557,6 +735,7 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
   const engine = new SessionLifecycleEngine({
     store,
     judge,
+    isBotEnabled: (botId, threadId) => resolveEffectiveLifecycleEnabled(deps, store, botId, threadId),
     getRecentExchanges: deps.getRecentExchanges,
     getContextUsagePct: (botId, threadId) => {
       const m = deps.getThreadMeta(botId, threadId);
@@ -662,6 +841,9 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
       if (method === "GET") {
         if (path === "/api/ext/session-lifecycle/state") {
           return handleStateRoute(deps, store, engine, { res, url, json });
+        }
+        if (path === SESSION_LIFECYCLE_LOCAL_USAGE_PATH) {
+          return handleLocalUsageRoute(deps, { res, url, auth, json });
         }
         if (path === "/api/ext/feature-eval/assignments") {
           const force = url.searchParams.get("refresh") === "1";

@@ -8,6 +8,8 @@ import type {
   ThreadLifecycleSnapshot,
 } from "../shared/contracts";
 import type { ExecutionTraceSummary } from "../shared/execution-trace";
+import type { LocalUsageResponse } from "../shared/local-usage";
+import type { ManagedRoutingStateView } from "../shared/managed-routing";
 import { harnessApi } from "./transport";
 
 export interface LifecycleStateResponse {
@@ -15,7 +17,17 @@ export interface LifecycleStateResponse {
   metrics: SessionLifecycleMetrics;
   botId?: string;
   botEnabled?: boolean;
+  botOverride?: boolean | null;
+  managedRouting?: ManagedRoutingStateView;
   snapshot?: ThreadLifecycleSnapshot;
+}
+
+export interface BotLifecycleToggleResponse {
+  toggles: SessionLifecycleToggles;
+  botId: string;
+  botEnabled: boolean;
+  botOverride?: boolean | null;
+  managedRouting?: ManagedRoutingStateView;
 }
 
 export async function fetchLifecycleState(
@@ -44,10 +56,10 @@ export async function setBotLifecycleEnabled(
   botId: string,
   enabled: boolean,
   threadId?: string,
-): Promise<{ toggles: SessionLifecycleToggles; botId: string; botEnabled: boolean }> {
+): Promise<BotLifecycleToggleResponse> {
   const params = new URLSearchParams({ botId });
   if (threadId) params.set("threadId", threadId);
-  return harnessApi<{ toggles: SessionLifecycleToggles; botId: string; botEnabled: boolean }>(
+  return harnessApi<BotLifecycleToggleResponse>(
     `/api/ext/session-lifecycle/toggle?${params.toString()}`,
     {
       method: "POST",
@@ -58,6 +70,37 @@ export async function setBotLifecycleEnabled(
       }),
     },
   );
+}
+
+export async function clearBotLifecycleOverride(
+  botId: string,
+  threadId?: string,
+): Promise<BotLifecycleToggleResponse> {
+  const params = new URLSearchParams({ botId });
+  if (threadId) params.set("threadId", threadId);
+  return harnessApi<BotLifecycleToggleResponse>(
+    `/api/ext/session-lifecycle/toggle?${params.toString()}`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        botId,
+        clearOverride: true,
+        ...(threadId ? { threadId } : {}),
+      }),
+    },
+  );
+}
+
+export async function fetchLocalUsageSummary(options?: {
+  instanceId?: string;
+  background?: boolean;
+}): Promise<LocalUsageResponse> {
+  const params = new URLSearchParams();
+  if (options?.instanceId) params.set("instanceId", options.instanceId);
+  const qs = params.size > 0 ? `?${params.toString()}` : "";
+  return harnessApi<LocalUsageResponse>(`/api/ext/session-lifecycle/local-usage${qs}`, {
+    background: options?.background,
+  });
 }
 
 export async function skipClarifyPhase(

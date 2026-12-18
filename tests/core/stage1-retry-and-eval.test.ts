@@ -1,7 +1,4 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectSessionLifecycleContext, FeatureEvalClient } from "../../packages/core/eval-client.ts";
 import {
@@ -13,46 +10,19 @@ import {
 import { SessionLifecycleStore } from "../../packages/core/state-store.ts";
 import type { HarnessHostAdapter } from "../../packages/shared/contracts.ts";
 import type { ExecutionTraceSummary } from "../../packages/shared/execution-trace.ts";
+import {
+  createBaseLifecycleDeps,
+  createTempDirTracker,
+  invokeLifecycleRoute,
+} from "./lifecycle-test-helpers.ts";
 
-const createdDirs: string[] = [];
-
-function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "pacegate-stage1-"));
-  createdDirs.push(dir);
-  return dir;
-}
+const tempDirs = createTempDirTracker("pacegate-stage1-");
+const makeTempDir = tempDirs.makeTempDir;
+const invokeRoute = invokeLifecycleRoute;
 
 afterEach(() => {
-  while (createdDirs.length > 0) {
-    rmSync(createdDirs.pop()!, { recursive: true, force: true });
-  }
+  tempDirs.cleanup();
 });
-
-async function invokeRoute(
-  lifecycle: ReturnType<typeof createSessionLifecycle>,
-  method: string,
-  pathWithQuery: string,
-  auth: unknown = { allow: true },
-) {
-  const url = new URL(`http://127.0.0.1${pathWithQuery}`);
-  let outStatus = 0;
-  let outBody: unknown = null;
-  const handled = await lifecycle.handleRoute({
-    req: {} as IncomingMessage,
-    res: {} as ServerResponse,
-    path: url.pathname,
-    url,
-    method,
-    auth,
-    json: (_res, status, payload) => {
-      outStatus = status;
-      outBody = payload;
-      return true;
-    },
-    pass: Symbol("pass"),
-  });
-  return { handled, status: outStatus, body: outBody as Record<string, unknown> };
-}
 
 describe("Stage 1 retry-with-model route and message-scoped feature-eval attribution", () => {
   it("exposes canonical route list and enforces auth, strict schema, 501 fallback, and 400/409/200 host outcomes", async () => {
@@ -63,30 +33,14 @@ describe("Stage 1 retry-with-model route and message-scoped feature-eval attribu
     const baseDeps = (
       retryReadOnlyReply?: Parameters<typeof createSessionLifecycle>[0]["retryReadOnlyReply"],
     ) =>
-      createSessionLifecycle({
-        dataDir: makeTempDir(),
-        appVersion: () => "0.3.0",
-        controlPlaneUrl: () => null,
-        gatewayBaseUrl: () => null,
-        userToken: () => null,
-        getRecentExchanges: () => [],
-        getThreadMeta: () => ({ driverKind: "codex", model: "model-balanced", place: "cloud", contextPct: 12 }),
-        hasWorkspaceDiff: () => false,
-        startFresh: () => null,
-        spawnEphemeralWorker: async () => null,
-        sendToWorker: async () => false,
-        deleteWorkerTask: () => {},
-        appendMainNotice: () => {},
-        scheduleWarmCompact: () => {},
-        interruptWorker: async () => {},
-        replayWithPriorContext: async () => {},
-        broadcastLifecycle: () => {},
-        botIdForMainThread: () => "bot-1",
-        readBody: async () => nextBody,
-        mayChat: (auth, botId) => (auth as { deny?: string })?.deny !== botId,
-        isOwnerOrAdmin: () => true,
-        retryReadOnlyReply,
-      });
+      createSessionLifecycle(
+        createBaseLifecycleDeps(makeTempDir(), {
+          appVersion: () => "0.3.0",
+          readBody: async () => nextBody,
+          mayChat: (auth, botId) => (auth as { deny?: string })?.deny !== botId,
+          retryReadOnlyReply,
+        }),
+      );
 
     // 1. Old host without retryReadOnlyReply returns 501 for silent degradation
     const unimplementedHost = baseDeps(undefined);
@@ -293,39 +247,27 @@ describe("Stage 1 retry-with-model route and message-scoped feature-eval attribu
       broadcastLifecycle: () => {},
     };
 
-    const lifecycle = createSessionLifecycle({
-      dataDir: makeTempDir(),
-      appVersion: () => adapter.getAuthContext().appVersion,
-      controlPlaneUrl: () => adapter.getAuthContext().controlPlaneUrl,
-      gatewayBaseUrl: () => adapter.getAuthContext().gatewayBaseUrl,
-      userToken: () => adapter.getAuthContext().userToken,
-      getRecentExchanges: adapter.getRecentExchanges,
-      getMessageExecution: adapter.getMessageExecution,
-      retryReadOnlyReply: adapter.retryReadOnlyReply,
-      forbiddenEvalIdPrefixes: adapter.forbiddenEvalIdPrefixes,
-      getThreadMeta: (b, t) => adapter.getThreadContext(b, t),
-      hasWorkspaceDiff: adapter.hasWorkspaceDiff,
-      startFresh: adapter.startFresh,
-      spawnEphemeralWorker: async () => null,
-      sendToWorker: adapter.sendToWorker,
-      deleteWorkerTask: adapter.deleteWorkerTask,
-      appendMainNotice: adapter.appendMainNotice,
-      scheduleWarmCompact: adapter.scheduleWarmCompact,
-      interruptWorker: adapter.interruptWorker,
-      replayWithPriorContext: async () => {},
-      broadcastLifecycle: adapter.broadcastLifecycle,
-      botIdForMainThread: () => "bot-1",
-      readBody: async () => nextBody,
-      mayChat: () => true,
-      isOwnerOrAdmin: () => true,
-      fetchImpl: async (url, init) => {
-        if (String(url).endsWith("/v1/features/eval-feedback") && init?.body) {
-          sentPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-          return new Response(JSON.stringify({ id: "fb-stage1", createdAt: 1796800000000 }), { status: 201 });
-        }
-        return new Response(JSON.stringify({ assignments: [] }), { status: 200 });
-      },
-    });
+    const lifecycle = createSessionLifecycle(
+      createBaseLifecycleDeps(makeTempDir(), {
+        appVersion: () => adapter.getAuthContext().appVersion,
+        controlPlaneUrl: () => adapter.getAuthContext().controlPlaneUrl,
+        gatewayBaseUrl: () => adapter.getAuthContext().gatewayBaseUrl,
+        userToken: () => adapter.getAuthContext().userToken,
+        getRecentExchanges: adapter.getRecentExchanges,
+        getMessageExecution: adapter.getMessageExecution,
+        retryReadOnlyReply: adapter.retryReadOnlyReply,
+        forbiddenEvalIdPrefixes: adapter.forbiddenEvalIdPrefixes,
+        getThreadMeta: (b, t) => adapter.getThreadContext(b, t),
+        readBody: async () => nextBody,
+        fetchImpl: async (url, init) => {
+          if (String(url).endsWith("/v1/features/eval-feedback") && init?.body) {
+            sentPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+            return new Response(JSON.stringify({ id: "fb-stage1", createdAt: 1796800000000 }), { status: 201 });
+          }
+          return new Response(JSON.stringify({ assignments: [] }), { status: 200 });
+        },
+      }),
+    );
 
     // 1. Preview prefers authoritative getMessageExecution over client summary and strips emails
     nextBody = {
@@ -613,48 +555,32 @@ describe("Stage 1 retry-with-model route and message-scoped feature-eval attribu
     // P1-2: Authoritative host execution with overlong reason/email is clipped (never falls back to client spoof),
     // and authoritative host execution without decisionId is never polluted by client decisionId
     let nextBody: unknown = null;
-    const lifecycle = createSessionLifecycle({
-      dataDir: makeTempDir(),
-      appVersion: () => "0.3.0",
-      controlPlaneUrl: () => null,
-      gatewayBaseUrl: () => null,
-      userToken: () => null,
-      getRecentExchanges: () => [],
-      getMessageExecution: (_b, _t, messageId) => {
-        if (messageId === "msg-overlong-host") {
-          return {
-            model: "model-host-auth",
-            channelLabel: `${"PoolOverflow ".repeat(8)}(alice@example.com)`,
-            reason: `${"Long host reason ".repeat(14)}bob@corp.example`,
-            decisionId: "dec_host_auth",
-            selectionSource: "harness",
-          };
-        }
-        if (messageId === "msg-manual-host") {
-          return {
-            model: "model-manual-auth",
-            selectionSource: "user",
-            readOnlyRetryable: false,
-          };
-        }
-        return undefined;
-      },
-      getThreadMeta: () => ({ driverKind: "codex", model: "model-balanced", place: "cloud", contextPct: 10 }),
-      hasWorkspaceDiff: () => false,
-      startFresh: () => null,
-      spawnEphemeralWorker: async () => null,
-      sendToWorker: async () => false,
-      deleteWorkerTask: () => {},
-      appendMainNotice: () => {},
-      scheduleWarmCompact: () => {},
-      interruptWorker: async () => {},
-      replayWithPriorContext: async () => {},
-      broadcastLifecycle: () => {},
-      botIdForMainThread: () => "bot-1",
-      readBody: async () => nextBody,
-      mayChat: () => true,
-      isOwnerOrAdmin: () => true,
-    });
+    const lifecycle = createSessionLifecycle(
+      createBaseLifecycleDeps(makeTempDir(), {
+        appVersion: () => "0.3.0",
+        getThreadMeta: () => ({ driverKind: "codex", model: "model-balanced", place: "cloud", contextPct: 10 }),
+        getMessageExecution: (_b, _t, messageId) => {
+          if (messageId === "msg-overlong-host") {
+            return {
+              model: "model-host-auth",
+              channelLabel: `${"PoolOverflow ".repeat(8)}(alice@example.com)`,
+              reason: `${"Long host reason ".repeat(14)}bob@corp.example`,
+              decisionId: "dec_host_auth",
+              selectionSource: "harness",
+            };
+          }
+          if (messageId === "msg-manual-host") {
+            return {
+              model: "model-manual-auth",
+              selectionSource: "user",
+              readOnlyRetryable: false,
+            };
+          }
+          return undefined;
+        },
+        readBody: async () => nextBody,
+      }),
+    );
 
     nextBody = {
       featureKey: "session-lifecycle",

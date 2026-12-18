@@ -78,6 +78,7 @@ export interface LifecycleEngineDeps {
   store: SessionLifecycleStore;
   judge: SessionLifecycleJudgeClient;
   thresholds?: Partial<LifecycleThresholds>;
+  isBotEnabled?: (botId: string, threadId?: string) => boolean;
   getRecentExchanges: (threadId: string) => BriefExchange[];
   getContextUsagePct: (botId: string, threadId: string) => { pct: number | null; tokens?: number; instanceId?: string };
   getThreadRuntime?: (botId: string, threadId: string) => HarnessThreadRuntimeContext | undefined;
@@ -541,6 +542,11 @@ export class SessionLifecycleEngine {
 
   private now(): number {
     return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  private isBotLifecycleEnabled(botId: string, threadId?: string): boolean {
+    if (!this.deps.store.getToggles().enabled) return false;
+    return this.deps.isBotEnabled ? this.deps.isBotEnabled(botId, threadId) : this.deps.store.isBotEnabled(botId);
   }
 
   private emitState(threadId: string): ThreadLifecycleSnapshot {
@@ -1430,7 +1436,7 @@ export class SessionLifecycleEngine {
     text: string;
     isAutomatedOrInternal?: boolean;
   }): Promise<BeforeTurnOutcome> {
-    if (!this.deps.store.isBotEnabled(input.botId) || input.isAutomatedOrInternal) {
+    if (!this.isBotLifecycleEnabled(input.botId, input.threadId) || input.isAutomatedOrInternal) {
       return { kind: "proceed", planReadOnly: false };
     }
     return this.withThreadLock(input.threadId, () => this.runBeforeUserTurnUnlocked(input));
@@ -1442,7 +1448,7 @@ export class SessionLifecycleEngine {
     text: string;
     isAutomatedOrInternal?: boolean;
   }): Promise<BeforeTurnOutcome> {
-    if (!this.deps.store.isBotEnabled(input.botId) || input.isAutomatedOrInternal) {
+    if (!this.isBotLifecycleEnabled(input.botId, input.threadId) || input.isAutomatedOrInternal) {
       return { kind: "proceed", planReadOnly: false };
     }
 
@@ -1621,7 +1627,7 @@ export class SessionLifecycleEngine {
       ...(runtimePayload ? { runtime: runtimePayload } : {}),
     });
 
-    if (!this.deps.store.isBotEnabled(ctx.botId)) {
+    if (!this.isBotLifecycleEnabled(ctx.botId, ctx.threadId)) {
       return { kind: "proceed", planReadOnly: false };
     }
     const postJudgeGuard = this.guardActiveExecutingIsolated(ctx.threadId, ctx.runtime);
@@ -2353,7 +2359,7 @@ export class SessionLifecycleEngine {
   }): Promise<void> {
     const toggles = this.deps.store.getToggles();
     const parentSnap = this.deps.store.findMainByWorker(input.threadId);
-    if (!parentSnap?.isolatedTask && !this.deps.store.isBotEnabled(input.botId)) return;
+    if (!parentSnap?.isolatedTask && !this.isBotLifecycleEnabled(input.botId, input.threadId)) return;
 
     if (parentSnap?.isolatedTask) {
       await this.handleWorkerAfterTurn({

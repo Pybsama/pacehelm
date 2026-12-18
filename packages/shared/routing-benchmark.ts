@@ -80,6 +80,7 @@ function advance(window: QuotaWindow, at: number) {
 /** Charge at arrival. A blocked request is recorded once and never silently retried. */
 export function replayQuota(start: number, initial: readonly QuotaWindow[], tasks: readonly ReplayTask[], policy: "ordered" | "headroom" = "ordered") {
   if (!Number.isSafeInteger(start) || start < 0) throw new RangeError("Invalid start");
+  if (policy !== "ordered" && policy !== "headroom") throw new RangeError("Invalid quota policy");
   const windows = initial.map(w => ({ ...w }));
   const pools = new Map<string, QuotaWindow[]>();
   for (const window of windows) {
