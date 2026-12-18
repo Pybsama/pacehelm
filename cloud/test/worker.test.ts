@@ -549,4 +549,53 @@ describe("pacegate-cloud Worker", () => {
       totalDurationMs: 3_600,
     });
   });
+
+  it("accepts Stage 0 telemetry fields and rejects unknown strict fields in /v1/harness/telemetry", async () => {
+    const kv = mockKvStore(POLICIES_NONE);
+    const worker = createPaceGateCloudWorker();
+    const env = { HARNESS_POLICY_KV: kv } as unknown as Env;
+
+    const validRes = await worker.fetch(
+      new Request("https://internal/v1/harness/telemetry", {
+        method: "POST",
+        headers: { "x-harness-user-id": "usr_stage0", "content-type": "application/json" },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          at: 1796709600001,
+          policyVersion: "pacegate-default-v1",
+          driverKind: "driver-a",
+          model: "model-balanced",
+          phase: "direct",
+          action: "passthrough",
+          outcome: "completed",
+          ttftMs: 280,
+          instanceId: "inst-a",
+          routeKey: "inst-a::model-balanced",
+          decisionId: "dec_stage0",
+        }),
+      }),
+      env,
+    );
+    expect(validRes.status).toBe(202);
+
+    const unknownFieldRes = await worker.fetch(
+      new Request("https://internal/v1/harness/telemetry", {
+        method: "POST",
+        headers: { "x-harness-user-id": "usr_stage0", "content-type": "application/json" },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          at: 1796709600001,
+          policyVersion: "pacegate-default-v1",
+          driverKind: "driver-a",
+          model: "model-balanced",
+          phase: "direct",
+          action: "passthrough",
+          outcome: "completed",
+          unexpectedStage0Extra: "should-fail-strict-parse",
+        }),
+      }),
+      env,
+    );
+    expect(unknownFieldRes.status).toBe(400);
+  });
 });

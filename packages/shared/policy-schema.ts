@@ -35,6 +35,9 @@ export type ThinkingBalance = (typeof THINKING_BALANCES)[number];
 export const FAILURE_KINDS = ["infra", "quality"] as const;
 export type FailureKind = (typeof FAILURE_KINDS)[number];
 
+export const ROUTING_STRATEGIES = ["balanced", "quality", "speed"] as const;
+export type RoutingStrategy = (typeof ROUTING_STRATEGIES)[number];
+
 export const ModelTierProfileSchema = z.object({
   id: z.string().min(1).max(160),
   provider: z.string().min(1).max(64),
@@ -100,6 +103,10 @@ export const AutoRouteDecisionSchema = z.strictObject({
   targetVariant: z.string().optional(),
   reason: z.string().max(160),
   pinnedByUser: z.boolean().optional(),
+  decisionId: z.string().min(1).max(128).optional(),
+  targetInstanceId: z.string().min(1).max(128).optional(),
+  routeKey: z.string().min(1).max(256).optional(),
+  strategy: z.enum(ROUTING_STRATEGIES).optional(),
 });
 export type AutoRouteDecision = z.infer<typeof AutoRouteDecisionSchema>;
 
@@ -112,6 +119,9 @@ export const TurnExecutionPolicySchema = z.strictObject({
       model: z.string().min(1).max(160),
       tier: z.enum(MODEL_TIERS),
       reason: z.string().max(160),
+      instanceId: z.string().min(1).max(128).optional(),
+      routeKey: z.string().min(1).max(256).optional(),
+      decisionId: z.string().min(1).max(128).optional(),
     })
     .optional(),
   effortOverride: z.enum(EFFORT_LEVELS).optional(),
@@ -143,11 +153,15 @@ export const HarnessTelemetryEventSchema = z.strictObject({
   ]),
   failureKind: z.enum(FAILURE_KINDS).optional(),
   durationMs: z.number().nonnegative().optional(),
+  ttftMs: z.number().nonnegative().optional(),
   cacheHitRatio: z.number().min(0).max(1).optional(),
   inputTokens: z.number().int().nonnegative().optional(),
   cachedInputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   reworkCount: z.number().int().nonnegative().optional(),
   thinkingBalance: z.enum(THINKING_BALANCES).optional(),
+  instanceId: z.string().min(1).max(128).optional(),
+  routeKey: z.string().min(1).max(256).optional(),
+  decisionId: z.string().min(1).max(128).optional(),
 });
 export type HarnessTelemetryEvent = z.infer<typeof HarnessTelemetryEventSchema>;
