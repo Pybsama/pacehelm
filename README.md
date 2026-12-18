@@ -163,6 +163,13 @@ flowchart LR
   - **L2 (`full_signoff`)**: Adds grounded read-only requirement auditing over workspace diffs/excerpts and holds in `awaiting_acceptance` until user sign-off or targeted in-place rework.
 - **Honest Telemetry & OptimalThinkingBench**: Records `verified_pass` and `accepted` outcomes under `completed` alongside `passed`, `accepted`, `rework`, wall-clock duration from `startedAt`, numeric `*Tokens` evaluation stats, and separate `infraFailed` tracking so transport/provider failures are never miscounted as `underthinking` ([`cloud/src/telemetry.ts`](cloud/src/telemetry.ts), [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts)).
 
+### Multi-Objective Scoring, Managed Inheritance & Local Usage
+
+- **Stateless Route Scoring & Exclusivity Guard**: [`packages/shared/route-scoring.ts`](packages/shared/route-scoring.ts) fuses long-horizon priors with sliding-window observations (`fuseRouteStats`) and scores eligible channels under `balanced`, `quality`, and `speed` strategies (`scoreRouteCandidates`), while [`filterByExclusivityGroup`](packages/shared/route-scoring.ts) enforces fail-closed exclusivity boundaries so sibling subscription accounts in an exclusive group are never silently rotated.
+- **Group-Level Managed Routing & Tri-State Overrides**: [`packages/shared/managed-routing.ts`](packages/shared/managed-routing.ts) (`resolveManagedRoutingPolicy`), [`packages/core/state-store.ts`](packages/core/state-store.ts), and [`packages/react-ui/GroupManagedRoutingControl.tsx`](packages/react-ui/GroupManagedRoutingControl.tsx) support group/department managed defaults with tri-state per-agent overrides (`true` / `false` / `null` inherit), read-only introspection (`PACEGATE_LIFECYCLE_READ_EXT_ROUTES`), and immediate client cache invalidation (`invalidateLifecycleBotCache`).
+- **Sanitized Execution Traces & Read-Only Retry Gating**: [`packages/shared/execution-trace.ts`](packages/shared/execution-trace.ts) (`buildExecutionTraceSummary`, `evaluateReadOnlyRetryEligibility`) strips credential/token prefixes from trace metadata and restricts branch-safe alternate-model retries to turns verified free of workspace writes, write commands, and external side effects ([`packages/react-ui/ReplyExecutionBadge.tsx`](packages/react-ui/ReplyExecutionBadge.tsx), [`packages/react-ui/ReadOnlyRetryAction.tsx`](packages/react-ui/ReadOnlyRetryAction.tsx)).
+- **Privacy-Safe Local Usage & 429 Cooldowns**: [`packages/shared/local-usage.ts`](packages/shared/local-usage.ts) (`aggregateLocalUsageSummary`, `computeRateLimitCooldown`), `GET /api/ext/session-lifecycle/local-usage`, and [`packages/react-ui/LocalUsageSummaryRow.tsx`](packages/react-ui/LocalUsageSummaryRow.tsx) report bounded 5h/24h local invocation counts and header/backoff rate-limit cooldown countdowns alongside an optional host-provided HTTPS link—without reading credential files or calling undocumented provider endpoints.
+
 <details>
 <summary>Repository layout</summary>
 
@@ -170,14 +177,19 @@ flowchart LR
 pacegate/
 ├── assets/pacegate-logo-{light,dark}.svg   # Theme-aware wordmark SVGs
 ├── packages/
-│   ├── shared/                             # Runtime-agnostic Zod contracts, policy & thinking eval
+│   ├── shared/                             # Runtime-agnostic Zod contracts, policy, scoring & eval
 │   │   ├── contracts.ts                    # Phases, Decisions, HarnessHostAdapter, redaction helpers
 │   │   ├── policy-schema.ts                # HarnessPolicyBundle, ExecutionKind, FailureKind, Telemetry
 │   │   ├── default-policy.ts               # Generic multi-vendor baseline policy bundle
 │   │   ├── policy-eval.ts                  # Dual-axis selector, dynamic model & vendor/tier inference
+│   │   ├── route-scoring.ts                # Bayesian prior/window fusion, 3-strategy scorer & exclusivity guard
+│   │   ├── execution-trace.ts              # Sanitized execution trace summary & read-only retry eligibility
+│   │   ├── managed-routing.ts              # Group/department inheritance & tri-state override resolver
+│   │   ├── local-usage.ts                  # 5h/24h local usage buckets, 429 cooldowns & safe HTTPS URL guard
 │   │   ├── thinking-eval.ts                # AUC_OAC, Score_ut, F1_otb, gainOverBaseline & balance tagger
-│   │   ├── routing-benchmark.ts
-│   │   └── wire.ts                         # Edge decider HTTP/RPC schemas
+│   │   ├── routing-benchmark.ts            # Offline quota replay, headroom simulation & accuracy baselines
+│   │   ├── wire.ts                         # Edge decider HTTP/RPC schemas
+│   │   └── index.ts                        # Shared public barrel exports
 │   ├── core/                               # Node >= 22 orchestration engine (erasableSyntaxOnly)
 │   │   ├── layer0-signals.ts               # Deterministic EN/ZH heuristics & verification tiering
 │   │   ├── readonly-policy.ts              # Volatile clarifying protocol, brief & criteria extraction
@@ -185,22 +197,31 @@ pacegate/
 │   │   ├── judge-client.ts                 # Multi-tier judge (Layer 0 -> Edge -> Local -> Own-engine)
 │   │   ├── verification-engine.ts          # Async multi-repo git baselines, L1 checks & L2 audit
 │   │   ├── lifecycle-engine.ts             # State machine (clarify / isolate / verify / accept / compact)
-│   │   ├── state-store.ts                  # Atomic JSON persistence & stale worker tracking
+│   │   ├── state-store.ts                  # Atomic JSON persistence, tri-state overrides & stale worker recovery
 │   │   ├── eval-client.ts                  # Redacted evaluation feedback capture client
-│   │   ├── session-lifecycle.ts            # Lifecycle HTTP routes & coordinator factory
-│   │   └── host-adapter.ts                 # createPaceGateHost / createHarnessHost wrapper
+│   │   ├── session-lifecycle.ts            # Lifecycle HTTP routes (state, toggle, retry, local-usage, eval)
+│   │   ├── host-adapter.ts                 # createPaceGateHost / createHarnessHost wrapper
+│   │   └── index.ts                        # Core runtime public exports
 │   └── react-ui/                           # React widgets & Tier-1 i18n (en / zh-Hans / zh-Hant)
+│       ├── ChatLifecycleSlots.tsx          # Composer dock & compaction lifecycle integration slots
 │       ├── ClarifyingBadge.tsx             # Planning badge, auto-route pill & skip action
 │       ├── IsolatedTaskCard.tsx            # Step progress, L1/L2 report & sign-off/rework controls
 │       ├── AutoFreshActions.tsx            # Auto start-fresh banner with prior-context restore
-│       ├── HarnessModelMenuRow.tsx         # Smart Orchestration toggle row
+│       ├── HarnessModelMenuRow.tsx         # Smart Orchestration toggle & group-inherit reset row
+│       ├── GroupManagedRoutingControl.tsx  # Group-level managed routing switch & 3-strategy selector
+│       ├── ReplyExecutionBadge.tsx         # Sanitized reply route pill & execution details drawer
+│       ├── ReadOnlyRetryAction.tsx         # Read-only branch retry menu helper & guard
+│       ├── LocalUsageSummaryRow.tsx        # Compact 5h/24h local usage, 429 cooldown & external link row
+│       ├── FeatureEvalTrigger.tsx          # Entry trigger capturing redacted lifecycle context
 │       ├── FeatureEvalModal.tsx            # Redacted feedback modal with rating-grouped quick tags
+│       ├── {api,i18n,registry,state,transport,index}.ts
 │       └── locales/{en,zh-Hans,zh-Hant}.json
 ├── cloud/                                  # Optional Cloudflare Worker (@pacegate/cloud)
 │   ├── wrangler.example.jsonc              # Template config (Workers AI + KV policy/telemetry)
 │   └── src/                                # createPaceGateCloudWorker, decider, policy & telemetry
-├── examples/minimal-agent/                 # Zero-cloud standalone lifecycle & eval demo
-│   └── replay.ts
+├── examples/minimal-agent/                 # Zero-cloud standalone lifecycle, eval & quota replay demos
+│   ├── demo.ts                             # End-to-end clarifying -> isolated -> L1 verify -> OTB eval demo
+│   └── replay.ts                           # Synthetic shared-quota & accuracy baseline replay script
 └── tests/                                  # Core, shared, UI & regression Vitest suites
 ```
 
@@ -214,7 +235,7 @@ PaceGate's routing policies, verification escalation, and evaluation suite build
 
 | Research Paper | Core Idea | Integration Status in PaceGate | Mapping in Code / Roadmap |
 | --- | --- | --- | --- |
-| **RouteLLM** — Ong et al. (ICLR 2025, [`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)) | Preference-trained routing between weak and strong models to balance quality and cost. | **Research Inspiration + Roadmap (`v0.4–v1.0`)** | Current v0.1 uses policy rules at clean session boundaries ([`policy-eval.ts`](packages/shared/policy-eval.ts)) and collects acceptance/rework telemetry ([`telemetry.ts`](cloud/src/telemetry.ts)) to prepare for preference-trained marginal-gain routing. |
+| **RouteLLM** — Ong et al. (ICLR 2025, [`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)) | Preference-trained routing between weak and strong models to balance quality and cost. | **Research Inspiration + Roadmap (`v0.4–v1.0`)** | Current `v0.1–v0.2` uses rule-based dual-axis policies ([`policy-eval.ts`](packages/shared/policy-eval.ts)) and stateless multi-objective scoring ([`route-scoring.ts`](packages/shared/route-scoring.ts)) while collecting acceptance/rework telemetry ([`telemetry.ts`](cloud/src/telemetry.ts)) to prepare for preference-trained marginal-gain routing. |
 | **FrugalGPT** — Chen, Zaharia, & Zou (Stanford, [`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)) | Cascaded escalation triggered by a scoring step after a smaller model responds. | **Adapted Pattern (In-Place Rework Implemented; Tier Cascade in `v0.3`)** | Because blind full-prompt retries break stateful tool edits, PaceGate adapts quality-gated escalation into `L1`/`L2` in-place rework ([`verification-engine.ts`](packages/core/verification-engine.ts), [`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)), with clean cross-tier escalation planned for `v0.3`. |
 | **LLMRouterBench** — Li et al. (Findings of ACL 2026, [`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)) | Compare routing accuracy across datasets. | Offline accuracy metrics | [benchmarkRouting](packages/shared/routing-benchmark.ts) implements §3.4 accuracy ratios with an expected random baseline. Cost sweeps remain future work. |
 | **[Adaptive LLM Routing under Budget Constraints](https://arxiv.org/abs/2508.21141)** — Panda et al. (2025) | Contextual bandits and online budget allocation. | Research direction | Shared reset windows are our simulation extension. No online learning is enabled. |
@@ -226,10 +247,10 @@ If your work builds on PaceGate or its underlying evaluation metrics, please cit
 
 ## Roadmap
 
-- **`v0.1` (Current)**: Stateful lifecycle state machine, workload profiles (`executionKind`), cache-safe dual-axis compute allocation, L0/L1/L2 verification with narrowed blocking, trilingual React UI (`en` / `zh-Hans` / `zh-Hant`), zero-cloud local mode + optional Cloudflare Worker, `OptimalThinkingBench` offline evaluator (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`), and online telemetry separating `infraFailed`.
-- **`v0.2` (in progress)** Offline replay and accuracy baselines are available. Provider traces and threshold calibration are pending.
-- **`v0.3`** Offline quota routing and critical reserves implemented. Planned next — **Stateful Cascade** (FrugalGPT adapted for coding agents) — inspect workspace diffs and remaining verification gaps when a `fast`/`balanced` worker fails L1/L2 checks, then escalate cleanly to a `flagship` tier without discarding partial workspace state.
-- **`v0.4–v1.0`** Coordinate multiple agents, learn task preferences from verified results and evaluate contextual bandits.
+- **`v0.1` (Shipped)**: Stateful lifecycle state machine, workload profiles (`executionKind`), cache-safe dual-axis compute allocation, L0/L1/L2 verification with narrowed blocking, trilingual React UI (`en` / `zh-Hans` / `zh-Hant`), zero-cloud local mode + optional Cloudflare Worker, `OptimalThinkingBench` offline evaluator (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`), and online telemetry separating `infraFailed`.
+- **`v0.2` (Core shipped; empirical calibration ongoing)**: Offline quota replay and `Gain@R` / `Gain@B` / `Gap@O` accuracy baselines (`routing-benchmark.ts`), stateless 3-strategy multi-objective route scoring with exclusivity-group filtering (`route-scoring.ts`), group-level managed-routing inheritance with tri-state agent overrides (`managed-routing.ts`), credential-sanitized execution traces & read-only retry gating (`execution-trace.ts`), privacy-safe local usage & 429 cooldown contract/UI (`local-usage.ts`), and expanded trilingual React UI controls. Multi-provider empirical traces and threshold calibration remain pending.
+- **`v0.3` (Offline quota routing shipped; Stateful Cascade next)**: Offline quota headroom routing and critical reserves are shipped. Planned next — **Stateful Cascade** (FrugalGPT adapted for stateful coding agents): after a `fast`/`balanced` isolated worker exhausts in-place rework on L1/L2 quality failures, hand off workspace diffs, failed checks, and residual gaps cleanly to a fresh `flagship` worker without invalidating main-thread Prompt KV-Caches or discarding partial workspace state.
+- **`v0.4–v1.0` (Planned)**: Live multi-agent budget reservations, preference-trained routing learned from verified outcomes, and contextual bandit evaluation.
 
 ---
 

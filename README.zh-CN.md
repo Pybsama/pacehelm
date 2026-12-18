@@ -163,6 +163,13 @@ flowchart LR
   - **L2（`full_signoff`）**：基于真实代码差异与摘录执行只读独立需求审计，并在 `awaiting_acceptance` 挂起等待用户签收或原地返工。
 - **准确遥测与 OptimalThinkingBench**：在 [`cloud/src/telemetry.ts`](cloud/src/telemetry.ts) 中把 `verified_pass` 与 `accepted` 计入 `completed` 并记录 `passed`、`accepted`、`rework`、由 `startedAt` 起算的真实耗时、保留数值型 `*Tokens` 统计，并将基础设施异常（`infraFailed`）与推理不足（`underthinking`）拆开统计（[`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts)）。
 
+### 多目标选路、分组托管继承与合规本机用量
+
+- **无状态选路打分与互斥组护栏**：[`packages/shared/route-scoring.ts`](packages/shared/route-scoring.ts) 将长期先验与近期滑窗观测融合（`fuseRouteStats`），按 `balanced`（省额均衡）、`quality`（质量优先）与 `speed`（速度优先）三档策略对候选通道打分（`scoreRouteCandidates`），并通过 [`filterByExclusivityGroup`](packages/shared/route-scoring.ts) 严格执行互斥边界，防止同组多订阅账号之间被静默轮换。
+- **分组默认托管与三态覆写**：[`packages/shared/managed-routing.ts`](packages/shared/managed-routing.ts)（`resolveManagedRoutingPolicy`）、[`packages/core/state-store.ts`](packages/core/state-store.ts) 与 [`packages/react-ui/GroupManagedRoutingControl.tsx`](packages/react-ui/GroupManagedRoutingControl.tsx) 支持分组/部门级一键托管与策略继承、单 Agent 三态覆写（显式开启 `true` / 关闭 `false` / 继承 `null`）、只读路由白名单（`PACEGATE_LIFECYCLE_READ_EXT_ROUTES`）与即时缓存失效（`invalidateLifecycleBotCache`）。
+- **脱敏执行追踪与只读分支重试门禁**：[`packages/shared/execution-trace.ts`](packages/shared/execution-trace.ts)（`buildExecutionTraceSummary`、`evaluateReadOnlyRetryEligibility`）剥离追踪元信息中的敏感前缀与凭据片段，并仅对无工作区写盘、无写入命令且无外部副作用的只读回复开放换模型重试入口（[`packages/react-ui/ReplyExecutionBadge.tsx`](packages/react-ui/ReplyExecutionBadge.tsx)、[`packages/react-ui/ReadOnlyRetryAction.tsx`](packages/react-ui/ReadOnlyRetryAction.tsx)）。
+- **合规本机调用摘要与 429 冷却态**：[`packages/shared/local-usage.ts`](packages/shared/local-usage.ts)（`aggregateLocalUsageSummary`、`computeRateLimitCooldown`）、`GET /api/ext/session-lifecycle/local-usage` 与 [`packages/react-ui/LocalUsageSummaryRow.tsx`](packages/react-ui/LocalUsageSummaryRow.tsx) 汇总 5 小时 / 24 小时本机已调用量与基于响应头或退避估算的限流冷却倒计时，并支持可选的宿主 HTTPS 用量外链——不读取本地私有认证文件，也不调用未公开供应商接口。
+
 <details>
 <summary>仓库目录结构</summary>
 
@@ -170,14 +177,19 @@ flowchart LR
 pacegate/
 ├── assets/pacegate-logo-{light,dark}.svg   # 明暗双主题 SVG 标识
 ├── packages/
-│   ├── shared/                             # 零运行期依赖的 Zod 契约、策略与评估模块
+│   ├── shared/                             # 零运行期依赖的 Zod 契约、策略、打分与评估模块
 │   │   ├── contracts.ts                    # 阶段状态、决策结构、HarnessHostAdapter 与脱敏工具
 │   │   ├── policy-schema.ts                # HarnessPolicyBundle、ExecutionKind、FailureKind 与遥测契约
 │   │   ├── default-policy.ts               # 通用多厂商默认策略基线
 │   │   ├── policy-eval.ts                  # 双轴分配、动态模型路由与厂商/档位推断
+│   │   ├── route-scoring.ts                # 先验/滑窗融合、三档策略打分与互斥组过滤
+│   │   ├── execution-trace.ts              # 脱敏执行追踪摘要与只读重试门禁判定
+│   │   ├── managed-routing.ts              # 分组托管继承与单 Agent 三态覆写解析
+│   │   ├── local-usage.ts                  # 5h/24h 本机用量聚合、429 冷却态与安全 HTTPS 外链校验
 │   │   ├── thinking-eval.ts                # AUC_OAC、Score_ut、F1_otb、gainOverBaseline 与在线打标
-│   │   ├── routing-benchmark.ts
-│   │   └── wire.ts                         # 边缘判定器 HTTP/RPC 协议校验
+│   │   ├── routing-benchmark.ts            # 离线共享额度回放、headroom 模拟与准确率基线对比
+│   │   ├── wire.ts                         # 边缘判定器 HTTP/RPC 协议校验
+│   │   └── index.ts                        # Shared 公共导出入口
 │   ├── core/                               # Node >= 22 编排核心（兼容 erasableSyntaxOnly）
 │   │   ├── layer0-signals.ts               # 确定性中英文启发式信号与验证等级判定
 │   │   ├── readonly-policy.ts              # 易变层只读协议、Execution Brief 与验收标准抽取
@@ -185,22 +197,31 @@ pacegate/
 │   │   ├── judge-client.ts                 # 多层判定器（Layer 0 -> Edge -> Local -> 自有引擎）
 │   │   ├── verification-engine.ts          # 异步多仓 Git 基线、L1 确定性检查与 L2 审计
 │   │   ├── lifecycle-engine.ts             # 完整状态机（澄清 / 隔离 / 验证 / 签收 / 压缩）
-│   │   ├── state-store.ts                  # 原子 JSON 持久化与过期 Worker 清理
+│   │   ├── state-store.ts                  # 原子 JSON 持久化、三态覆写与过期 Worker 清理
 │   │   ├── eval-client.ts                  # 脱敏评估反馈采集客户端
-│   │   ├── session-lifecycle.ts            # 生命周期 HTTP 路由与协调器工厂
-│   │   └── host-adapter.ts                 # createPaceGateHost / createHarnessHost 封装
+│   │   ├── session-lifecycle.ts            # 生命周期 HTTP 路由（state、toggle、retry、local-usage、eval）
+│   │   ├── host-adapter.ts                 # createPaceGateHost / createHarnessHost 封装
+│   │   └── index.ts                        # Core 运行时公共导出入口
 │   └── react-ui/                           # React UI 组件与 Tier-1 三语包（en / zh-Hans / zh-Hant）
+│       ├── ChatLifecycleSlots.tsx          # 对话输入区与上下文压缩生命周期插槽
 │       ├── ClarifyingBadge.tsx             # 只读规划徽标、自动路由提示与跳过控制
 │       ├── IsolatedTaskCard.tsx            # 隔离任务进度、L1/L2 验收报告与签收/返工操作
 │       ├── AutoFreshActions.tsx            # 自动重开上下文横幅与一键恢复历史
-│       ├── HarnessModelMenuRow.tsx         # 单 Bot 智能编排开关
+│       ├── HarnessModelMenuRow.tsx         # 单 Bot 智能编排开关与恢复跟随分组操作
+│       ├── GroupManagedRoutingControl.tsx  # 分组一键托管开关与三档策略选择器
+│       ├── ReplyExecutionBadge.tsx         # 脱敏回复路由标识与执行详情抽屉
+│       ├── ReadOnlyRetryAction.tsx         # 只读回复换模型分支重试菜单与前置守卫
+│       ├── LocalUsageSummaryRow.tsx        # 5h/24h 本机用量摘要、429 冷却倒计时与网页用量外链
+│       ├── FeatureEvalTrigger.tsx          # 采集脱敏生命周期上下文的评估触发器
 │       ├── FeatureEvalModal.tsx            # 按评分分档快捷标签的脱敏反馈弹窗
+│       ├── {api,i18n,registry,state,transport,index}.ts
 │       └── locales/{en,zh-Hans,zh-Hant}.json
 ├── cloud/                                  # 可选 Cloudflare Worker (@pacegate/cloud)
 │   ├── wrangler.example.jsonc              # 模板配置（Workers AI + KV 策略与遥测）
 │   └── src/                                # createPaceGateCloudWorker、判定器、策略与遥测
 ├── examples/minimal-agent/                 # 零云端依赖的独立演示脚本
-│   └── replay.ts
+│   ├── demo.ts                             # 澄清 -> 隔离执行 -> L1 验收 -> OTB 评估完整演示
+│   └── replay.ts                           # 合成共享额度回放与准确率基线对比脚本
 └── tests/                                  # Core、Shared、UI 与回归测试套件
 ```
 
@@ -217,7 +238,7 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下五�
 
 | 参考论文 | 核心思想 | 在 PaceGate 中的落地状态 | 源码与路线图对应位置 |
 | --- | --- | --- | --- |
-| **RouteLLM** — Ong 等（ICLR 2025，[`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)） | 利用偏好数据学习弱/强模型路由，在成本与回答质量间取得平衡。 | **研究启发 + 路线图规划（`v0.4–v1.0`）** | 当前 `v0.1` 通过策略规则在干净会话边界执行分档切换（[`policy-eval.ts`](packages/shared/policy-eval.ts)），并由 [`telemetry.ts`](cloud/src/telemetry.ts) 持续积累用户签收/返工结果，为后续基于偏好数据训练边际收益路由器提供基础。 |
+| **RouteLLM** — Ong 等（ICLR 2025，[`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)） | 利用偏好数据学习弱/强模型路由，在成本与回答质量间取得平衡。 | **研究启发 + 路线图规划（`v0.4–v1.0`）** | 当前 `v0.1–v0.2` 通过规则双轴策略（[`policy-eval.ts`](packages/shared/policy-eval.ts)）与无状态多目标选路（[`route-scoring.ts`](packages/shared/route-scoring.ts)）完成分档，并由 [`telemetry.ts`](cloud/src/telemetry.ts) 持续积累签收/返工结果，为后续偏好训练边际收益路由提供基础。 |
 | **FrugalGPT** — Chen, Zaharia, & Zou（Stanford，[`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)） | 小模型回答后经评分门控，仅在质量不足时级联升级到大模型。 | **面向有状态 Agent 改造（L1/L2 原地返工已实现；跨档级联在 `v0.3`）** | 由于整轮重跑会破坏工具副作用与文件改动，PaceGate 将质量门控改造为隔离工作区内的 `L1`/`L2` 原地验证与增量返工（[`verification-engine.ts`](packages/core/verification-engine.ts)、[`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)），并在 `v0.3` 规划跨档位接力。 |
 | **LLMRouterBench** — Li 等（Findings of ACL 2026，[`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)） | 跨数据集比较路由准确率。 | 离线准确率指标 | [benchmarkRouting](packages/shared/routing-benchmark.ts) 按第 3.4 节计算准确率比值，随机基线取期望。成本曲线仍待实现。 |
 | **[Adaptive LLM Routing under Budget Constraints](https://arxiv.org/abs/2508.21141)** — Panda et al. (2025) | 上下文多臂老虎机与在线预算分配。 | 研究方向 | 共享周期窗口是本项目的模拟扩展，尚未启用在线学习。 |
@@ -229,10 +250,10 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下五�
 
 ## 演进路线图
 
-- **`v0.1`（当前）**：有状态生命周期状态机、`executionKind` 工作类型分流、缓存安全的双轴算力分配、L0/L1/L2 自适应验收与收敛阻塞、三语 React 生命周期组件（`en` / `zh-Hans` / `zh-Hant`）、零云端本地模式 + 可选 Cloudflare Worker、`OptimalThinkingBench` 离线评估器，以及区分 `infraFailed` 的在线遥测。
-- **`v0.2`（开发中）** 已提供离线回放与准确率基线，待补充多厂商实测数据和阈值校准。
-- **`v0.3`** 已实现离线额度分流与关键任务预留。以下级联仍在规划中。 **有状态级联（Stateful Cascade）**（面向编程 Agent 改造的 FrugalGPT）—— 当 `fast`/`balanced` Worker 在 L1/L2 失败后，基于工作区实际改动与剩余缺口干净地升级接力至 `flagship` 档位，不丢失既有工作成果。
-- **`v0.4–v1.0`** 多智能体联合调度，从验收结果学习任务偏好，评估上下文多臂老虎机。
+- **`v0.1`（已完成）**：有状态生命周期状态机、`executionKind` 工作类型分流、缓存安全的双轴算力分配、L0/L1/L2 自适应验收与收敛阻塞、三语 React 生命周期组件（`en` / `zh-Hans` / `zh-Hant`）、零云端本地模式 + 可选 Cloudflare Worker、`OptimalThinkingBench` 离线评估器，以及区分 `infraFailed` 的在线遥测。
+- **`v0.2`（核心能力已落地，实测校准持续推进）**：已提供离线共享额度回放与 `Gain@R` / `Gain@B` / `Gap@O` 准确率基线（`routing-benchmark.ts`）、支持三档策略与互斥组过滤的无状态多目标打分器（`route-scoring.ts`）、分组托管继承与单 Agent 三态覆写（`managed-routing.ts`）、脱敏执行追踪与只读重试门禁（`execution-trace.ts`）、合规本机调用量与 429 冷却契约/组件（`local-usage.ts`），以及扩展三语 React 组件；待补充多厂商实测追踪与阈值校准。
+- **`v0.3`（离线额度分流已落地，有状态级联规划中）**：离线 `headroom` 额度分流与关键任务预留已实现。下一步规划——**有状态级联（Stateful Cascade）**（面向编程 Agent 改造的 FrugalGPT）：当 `fast`/`balanced` 隔离 Worker 在 L1/L2 质量检查失败且用尽原地返工次数后，基于工作区真实改动、失败检查项与剩余缺口干净地升级接力至新的 `flagship` Worker，不破坏主会话 Prompt KV-Cache，也不丢失既有工作成果。
+- **`v0.4–v1.0`（规划中）**：在线跨智能体预算预留、基于验收结果学习任务偏好，以及评估上下文多臂老虎机。
 
 ---
 
