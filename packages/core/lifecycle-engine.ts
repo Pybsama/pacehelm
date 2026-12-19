@@ -16,6 +16,7 @@ import {
   type ModelTier,
   type SessionLifecycleDecision,
   type SessionLifecycleToggles,
+  type TaskDifficulty,
   type ThreadLifecycleSnapshot,
   type TurnExecutionPolicy,
   type VerificationReport,
@@ -23,6 +24,7 @@ import {
 } from "../shared/contracts.ts";
 import {
   findCatalogModel,
+  resolvePolicyEffectiveDifficulty,
   selectCascadeEscalationPolicy,
   type CascadeEscalationPolicyResult,
 } from "../shared/policy-eval.ts";
@@ -592,6 +594,15 @@ export class SessionLifecycleEngine {
     return { cwd, hasWorkspaceDiff, workspaceState, hasExistingProject };
   }
 
+  private resolveJudgedEffectiveDifficulty(judged: PreTurnJudgeResult): TaskDifficulty {
+    return resolvePolicyEffectiveDifficulty(
+      this.deps.judge.getActivePolicy(),
+      judged.taskDifficulty,
+      judged.taskDifficultyP,
+      judged.taskDifficultyProbs,
+    );
+  }
+
   private buildPolicy(params: {
     phase: LifecyclePhase;
     planReadOnly: boolean;
@@ -610,6 +621,7 @@ export class SessionLifecycleEngine {
       scope: params.scope,
       difficulty: params.judged.taskDifficulty,
       difficultyP: params.judged.taskDifficultyP,
+      ...(params.judged.taskDifficultyProbs ? { difficultyProbs: params.judged.taskDifficultyProbs } : {}),
       runtime: params.runtime,
       autoRouteEnabled: params.autoRouteEnabled,
       ...(params.hasExistingProject !== undefined ? { hasExistingProject: params.hasExistingProject } : {}),
@@ -626,6 +638,7 @@ export class SessionLifecycleEngine {
   }): SessionLifecycleDecision {
     const { now, judged, action, policy, verificationTier } = params;
     const resolvedTier = verificationTier ?? judged.verificationTier;
+    const effectiveDifficulty = policy?.autoRoute?.difficulty ?? this.resolveJudgedEffectiveDifficulty(judged);
     return {
       at: now,
       layer: judged.layer,
@@ -637,7 +650,7 @@ export class SessionLifecycleEngine {
       topicShiftP: judged.topicShiftP,
       planConfirmedP: judged.planConfirmedP,
       needsIsolatedExecP: judged.needsIsolatedExecP,
-      taskDifficulty: judged.taskDifficulty,
+      taskDifficulty: effectiveDifficulty,
       taskDifficultyP: judged.taskDifficultyP,
       ...(judged.executionKind !== undefined ? { executionKind: judged.executionKind } : {}),
       ...(judged.executionKindP !== undefined ? { executionKindP: judged.executionKindP } : {}),
@@ -674,6 +687,7 @@ export class SessionLifecycleEngine {
           excludeTexts: [params.text],
         });
     const executionKind = resolveExecutionKind(params.judged);
+    const effectiveDifficulty = this.resolveJudgedEffectiveDifficulty(params.judged);
     const verificationTier = resolveVerificationTier({
       verifyEnabled: params.verifyEnabled,
       verificationPolicy: activePolicy.verification,
@@ -684,7 +698,7 @@ export class SessionLifecycleEngine {
       acceptanceCriteria,
       cloudTier: params.judged.verificationTier,
       cloudTierP: params.judged.verificationTierP,
-      taskDifficulty: params.judged.taskDifficulty,
+      taskDifficulty: effectiveDifficulty,
       executionKind,
     });
     return { activePolicy, acceptanceCriteria, verificationTier };
@@ -866,6 +880,7 @@ export class SessionLifecycleEngine {
     const routeEffort = policy.effortOverride ?? policy.variantOverride;
     const routeTier = policy.modelOverride?.tier ?? policy.autoRoute?.targetTier;
     const routeInstanceId = policy.modelOverride?.instanceId ?? policy.autoRoute?.targetInstanceId ?? runtime?.instanceId;
+    const effectiveDifficulty = policy.autoRoute?.difficulty ?? decision.taskDifficulty;
     const card: IsolatedTaskCardState = {
       mainThreadId: threadId,
       workerThreadId,
@@ -882,7 +897,7 @@ export class SessionLifecycleEngine {
       ...(routeEffort ? { routeEffort } : {}),
       ...(routeTier ? { routeTier } : {}),
       ...(routeInstanceId ? { routeInstanceId } : {}),
-      ...(decision.taskDifficulty ? { taskDifficulty: decision.taskDifficulty } : {}),
+      ...(effectiveDifficulty ? { taskDifficulty: effectiveDifficulty } : {}),
       updatedAt: params.now,
     };
     this.deps.store.patchThread(threadId, {
@@ -1556,6 +1571,7 @@ export class SessionLifecycleEngine {
     }
     const routeEffort = escalation.policy.effortOverride ?? escalation.policy.variantOverride;
     const routeInstanceId = escalation.policy.modelOverride?.instanceId ?? workerInstanceId;
+    const effectiveDifficulty = escalation.policy.autoRoute?.difficulty ?? preCascadeCard.taskDifficulty;
     const cascadedCard: IsolatedTaskCardState = {
       ...preCascadeCard,
       mainThreadId: safeMainThreadId,
@@ -1569,6 +1585,7 @@ export class SessionLifecycleEngine {
       routeTier: escalation.toTier,
       routeEffort,
       ...(routeInstanceId ? { routeInstanceId } : {}),
+      ...(effectiveDifficulty ? { taskDifficulty: effectiveDifficulty } : {}),
       cascadeHops: nextHop,
       cascadedFromModel: escalation.fromModel,
       cascadedFromTier: escalation.fromTier,
@@ -1658,7 +1675,10 @@ export class SessionLifecycleEngine {
     tier: VerificationTier;
     autoRoute: TurnExecutionPolicy["autoRoute"];
   }): SessionLifecycleDecision {
-    const difficulty = params.preCascadeCard.taskDifficulty ?? params.preCascadeSnap.lastDecision?.taskDifficulty;
+    const difficulty =
+      params.autoRoute?.difficulty ??
+      params.preCascadeCard.taskDifficulty ??
+      params.preCascadeSnap.lastDecision?.taskDifficulty;
     const executionKind = params.preCascadeCard.executionKind ?? params.preCascadeSnap.lastDecision?.executionKind;
     return {
       at: params.cascadeNow,
@@ -2505,14 +2525,15 @@ export class SessionLifecycleEngine {
     ) {
       return null;
     }
+    const effectiveDifficulty = this.resolveJudgedEffectiveDifficulty(freshJudge);
     if (
       executionKind === "research_or_audit" &&
-      freshJudge.taskDifficulty !== "complex" &&
-      freshJudge.taskDifficulty !== "deep_reasoning"
+      effectiveDifficulty !== "complex" &&
+      effectiveDifficulty !== "deep_reasoning"
     ) {
       return null;
     }
-    const allowFreshIsolated = freshJudge.forceVerify === true || freshJudge.taskDifficulty === "deep_reasoning";
+    const allowFreshIsolated = freshJudge.forceVerify === true || effectiveDifficulty === "deep_reasoning";
     if (!allowFreshIsolated) {
       return null;
     }
@@ -2743,10 +2764,11 @@ export class SessionLifecycleEngine {
     if (ctx.judged.needsIsolatedExecP < minIsolatedConf) {
       return null;
     }
+    const effectiveDifficulty = this.resolveJudgedEffectiveDifficulty(ctx.judged);
     if (
       executionKind === "research_or_audit" &&
-      ctx.judged.taskDifficulty !== "complex" &&
-      ctx.judged.taskDifficulty !== "deep_reasoning"
+      effectiveDifficulty !== "complex" &&
+      effectiveDifficulty !== "deep_reasoning"
     ) {
       return null;
     }
@@ -2767,7 +2789,7 @@ export class SessionLifecycleEngine {
       !planAnchor &&
       (ctx.usage.pct ?? 0) < ctx.thresholds.isolatedMinContextPct;
     const isHighSignalIsolatedTurn =
-      ctx.judged.forceVerify === true || ctx.judged.taskDifficulty === "deep_reasoning";
+      ctx.judged.forceVerify === true || effectiveDifficulty === "deep_reasoning";
     const preferInlineForCache =
       guardrail?.preferInlineCheckpointBelowPct !== undefined &&
       !planAnchor &&

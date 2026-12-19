@@ -309,7 +309,7 @@ export function createPaceGateCloudWorker(options?: PaceGateCloudWorkerOptions) 
         }
         const parsed = HarnessTelemetryEventSchema.safeParse(parsedJson);
         if (!parsed.success) return jsonResponse({ error: "invalid_telemetry" }, 400);
-        await recordHarnessTelemetry(kv, parsed.data, { stateDo: resolveStateDoNamespace(env) });
+        await recordHarnessTelemetry(kv, parsed.data, { stateDo: resolveStateDoNamespace(env), nowMs });
         return jsonResponse({ ok: true }, 202);
       }
 

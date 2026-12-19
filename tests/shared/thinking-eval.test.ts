@@ -58,10 +58,11 @@ describe("OptimalThinkingBench evaluator", () => {
       { budgetTokens: 2500, oac: 1 },
       { budgetTokens: 5000, oac: 1 },
     ]);
-    // Trapezoidal integral over [300..5000] (span = 4700):
-    // [300..600]: 0.5*300 = 150; [600..1200]: 0.75*600 = 450; [1200..2500]: 1*1300 = 1300; [2500..5000]: 1*2500 = 2500
-    // Total = 4400 / 4700 = 0.9362
-    expect(summary.aucOac).toBeCloseTo(4400 / 4700, 4);
+    // Exact closed-form integral over [0, 5000] (B_max = 5000):
+    // r1 (200 tok): 1 - 200/5000 = 0.96; r5 (900 tok): 1 - 900/5000 = 0.82
+    // Mean = (0.96 + 0.82) / 2 = 0.89
+    expect(summary.aucOac).toBeCloseTo(0.89, 4);
+    expect(summary.avgThinkingTokens).toBeNull();
     expect(summary.scoreUt).toBeCloseTo(0.85, 4);
     expect(summary.f1Otb).toBeCloseTo((2 * summary.aucOac * 0.85) / (summary.aucOac + 0.85), 4);
     expect(summary.gainOverBaseline).toBeCloseTo(0.125, 4);
@@ -266,7 +267,102 @@ describe("OptimalThinkingBench evaluator", () => {
         failureKind: "quality",
         outputTokens: 900,
       }),
-    ).toBe("optimal");
+    ).toBe("underthinking");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "deep_reasoning",
+        phase: "verifying",
+        outcome: "failed",
+        failureKind: "quality",
+        outputTokens: 1_200,
+      }),
+    ).toBe("underthinking");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "deep_reasoning",
+        phase: "verifying",
+        outcome: "verified_rework",
+        reworkCount: 1,
+      }),
+    ).toBe("underthinking");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "complex",
+        phase: "verifying",
+        outcome: "rejected_rework",
+      }),
+    ).toBe("underthinking");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "deep_reasoning",
+        phase: "executing_isolated",
+        outcome: "failed",
+      }),
+    ).toBe("unknown");
+
+    expect(
+      classifyThinkingBalance({
+        difficulty: "complex",
+        phase: "verifying",
+        outcome: "failed",
+        failureKind: "infra",
+      }),
+    ).toBe("unknown");
+  });
+
+  it("computes grid-independent closed-form AUC_OAC over [0, B_max] and honors thinkingTokens across tiers", () => {
+    const samples: ThinkingEvalSample[] = [
+      { id: "s1", bucket: "overthinking_check", completion: 1, outputTokens: 200 },
+      { id: "s2", bucket: "overthinking_check", completion: 1, outputTokens: 900 },
+    ];
+    const dense = evaluateOptimalThinking(samples, { budgets: DEFAULT_OVERTHINKING_BUDGETS });
+    const single = evaluateOptimalThinking(samples, { budgets: [5_000] });
+    expect(dense.aucOac).toBe(0.89);
+    expect(single.aucOac).toBe(dense.aucOac);
+
+    // Boundary values: t === 0 -> completion, t === maxB -> 0, falseClarifyOrIsolate -> 0
+    const bounds = evaluateOptimalThinking(
+      [
+        { id: "zero", bucket: "overthinking_check", completion: 0.8, outputTokens: 0 },
+        { id: "at-max", bucket: "overthinking_check", completion: 1, outputTokens: 5_000 },
+        { id: "false-iso", bucket: "overthinking_check", completion: 1, outputTokens: 0, falseClarifyOrIsolate: true },
+      ],
+      { budgets: [5_000] },
+    );
+    expect(bounds.aucOac).toBeCloseTo(0.8 / 3, 4);
+
+    // thinkingTokens takes precedence over outputTokens in evaluator and flags
+    const withThinking = evaluateOptimalThinking(
+      [
+        { id: "long-final-short-think", bucket: "overthinking_check", completion: 1, outputTokens: 2_000, thinkingTokens: 250 },
+        { id: "short-final-long-think", bucket: "overthinking_check", completion: 1, outputTokens: 300, thinkingTokens: 1_500 },
+      ],
+      { budgets: [500, 5_000], overthinkingWarnTokens: 1_200 },
+    );
+    expect(withThinking.oacByBudget).toEqual([
+      { budgetTokens: 500, oac: 0.5 },
+      { budgetTokens: 5_000, oac: 1 },
+    ]);
+    // ((1 - 250/5000) + (1 - 1500/5000)) / 2 = (0.95 + 0.70) / 2 = 0.825
+    expect(withThinking.aucOac).toBe(0.825);
+    expect(withThinking.avgThinkingTokens).toBe(875);
+    expect(withThinking.overthinkingFlaggedIds).toEqual(["short-final-long-think"]);
+
+    // thinkingTokens differentiation in classifyThinkingBalance
+    expect(classifyThinkingBalance({ difficulty: "trivial", phase: "direct", outcome: "completed", thinkingTokens: 450 })).toBe("overthinking");
+    expect(classifyThinkingBalance({ difficulty: "trivial", phase: "direct", outcome: "completed", thinkingTokens: 350 })).toBe("optimal");
+    expect(classifyThinkingBalance({ difficulty: "standard", phase: "direct", outcome: "completed", thinkingTokens: 1_600 })).toBe("overthinking");
+    expect(classifyThinkingBalance({ difficulty: "complex", phase: "direct", outcome: "completed", thinkingTokens: 4_100 })).toBe("overthinking");
+    expect(classifyThinkingBalance({ difficulty: "complex", phase: "direct", outcome: "completed", thinkingTokens: 3_500 })).toBe("optimal");
+    expect(classifyThinkingBalance({ difficulty: "deep_reasoning", phase: "direct", outcome: "completed", thinkingTokens: 8_100 })).toBe("overthinking");
+    expect(classifyThinkingBalance({ difficulty: "deep_reasoning", phase: "direct", outcome: "completed", thinkingTokens: 7_000 })).toBe("optimal");
+    expect(classifyThinkingBalance({ difficulty: "complex", phase: "clarifying", outcome: "completed", thinkingTokens: 900 })).toBe("overthinking");
+    expect(classifyThinkingBalance({ difficulty: "complex", phase: "clarifying", outcome: "completed", thinkingTokens: 1_200, hasExistingProject: true })).toBe("optimal");
+    expect(classifyThinkingBalance({ difficulty: "complex", phase: "clarifying", outcome: "completed", thinkingTokens: 1_700, hasExistingProject: true })).toBe("overthinking");
   });
 
   it("tracks cascadeCount and cascadeSuccessRate separately without altering AUC_OAC, Score_ut, or F1_otb", () => {

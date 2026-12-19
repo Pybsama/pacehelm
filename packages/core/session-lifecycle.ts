@@ -170,8 +170,8 @@ const ToggleBodySchema = z.strictObject({
 });
 
 const ThreadActionBodySchema = z.strictObject({
-  botId: z.string().min(1).max(200),
-  threadId: z.string().min(1).max(200),
+  botId: z.string().trim().min(1).max(200),
+  threadId: z.string().trim().min(1).max(200),
 });
 
 export const SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH = "/api/ext/session-lifecycle/retry-with-model" as const;
@@ -217,8 +217,8 @@ const EvalCollectBodySchema = z.strictObject({
   featureKey: z.string().min(2).max(64),
   releaseVersion: z.string().min(1).max(64),
   targetKind: z.enum(["message", "isolated_task", "auto_fresh", "warm_compact", "other"]),
-  botId: z.string().min(1).max(200),
-  threadId: z.string().min(1).max(200),
+  botId: z.string().trim().min(1).max(200),
+  threadId: z.string().trim().min(1).max(200),
   contextMode: z.enum(["full_redacted", "metadata_only"]),
   rating: z.enum(["good", "bad", "suggestion"]),
   quickTags: z.array(z.string().max(48)).max(12).default([]),
@@ -272,6 +272,41 @@ function normalizeRetryErrorStatus(rawStatus: unknown): RetryReadOnlyReplyErrorS
   return null;
 }
 
+function verifyThreadOwnershipAndAuth(
+  deps: SessionLifecycleHostDeps,
+  ctx: RouteAuthResponseCtx,
+  target: { botId: string; threadId: string; url: URL },
+): boolean {
+  if (ctx.auth === null || ctx.auth === undefined) {
+    ctx.json(ctx.res, 403, { error: "Forbidden." });
+    return false;
+  }
+  const queryBotId = target.url.searchParams.get("botId")?.trim() || undefined;
+  if (queryBotId && queryBotId !== target.botId) {
+    ctx.json(ctx.res, 400, { error: "Mismatched botId." });
+    return false;
+  }
+  const queryThreadId = target.url.searchParams.get("threadId")?.trim() || undefined;
+  if (queryThreadId && queryThreadId !== target.threadId) {
+    ctx.json(ctx.res, 400, { error: "Mismatched threadId." });
+    return false;
+  }
+  const ownerBotId = deps.botIdForMainThread(target.threadId);
+  if (ownerBotId && ownerBotId !== target.botId) {
+    ctx.json(ctx.res, 400, { error: "Mismatched botId." });
+    return false;
+  }
+  if (!ownerBotId && !deps.isOwnerOrAdmin(ctx.auth)) {
+    ctx.json(ctx.res, 403, { error: "Forbidden." });
+    return false;
+  }
+  if (!deps.mayChat(ctx.auth, target.botId)) {
+    ctx.json(ctx.res, 403, { error: "Forbidden." });
+    return false;
+  }
+  return true;
+}
+
 async function parseAuthorizedRetryBody(
   deps: SessionLifecycleHostDeps,
   ctx: RouteRequestWithUrlCtx,
@@ -281,18 +316,7 @@ async function parseAuthorizedRetryBody(
     ctx.json(ctx.res, 400, { error: "Invalid retry payload." });
     return null;
   }
-  const queryBotId = ctx.url.searchParams.get("botId")?.trim() || undefined;
-  if (queryBotId && queryBotId !== body.data.botId) {
-    ctx.json(ctx.res, 400, { error: "Mismatched botId." });
-    return null;
-  }
-  const queryThreadId = ctx.url.searchParams.get("threadId")?.trim() || undefined;
-  if (queryThreadId && queryThreadId !== body.data.threadId) {
-    ctx.json(ctx.res, 400, { error: "Mismatched threadId." });
-    return null;
-  }
-  if (!deps.mayChat(ctx.auth, body.data.botId)) {
-    ctx.json(ctx.res, 403, { error: "Forbidden." });
+  if (!verifyThreadOwnershipAndAuth(deps, ctx, { botId: body.data.botId, threadId: body.data.threadId, url: ctx.url })) {
     return null;
   }
   return body.data;
@@ -529,16 +553,26 @@ function resolveToggleTarget(
   deps: SessionLifecycleHostDeps,
   body: ToggleBody,
   url: URL,
-): { botId?: string; threadId?: string; error?: string } {
+): { botId?: string; threadId?: string; ownerResolved?: boolean; error?: string } {
   const queryBotId = url.searchParams.get("botId")?.trim() || undefined;
   if (queryBotId && body.botId && queryBotId !== body.botId) {
     return { error: "Mismatched botId." };
   }
-  const threadId = body.threadId ?? (url.searchParams.get("threadId")?.trim() || undefined);
-  let botId = body.botId ?? queryBotId;
-  if (!botId && threadId) {
-    botId = deps.botIdForMainThread(threadId);
-    if (!botId) return { error: "Unknown threadId for bot toggle." };
+  const queryThreadId = url.searchParams.get("threadId")?.trim() || undefined;
+  if (queryThreadId && body.threadId && queryThreadId !== body.threadId) {
+    return { error: "Mismatched threadId." };
+  }
+  const threadId = body.threadId ?? queryThreadId;
+  const botId = body.botId ?? queryBotId;
+  if (threadId) {
+    const ownerBotId = deps.botIdForMainThread(threadId);
+    if (botId && ownerBotId && botId !== ownerBotId) {
+      return { error: "Mismatched botId." };
+    }
+    if (!botId && !ownerBotId) {
+      return { error: "Unknown threadId for bot toggle." };
+    }
+    return { botId: botId ?? ownerBotId, threadId, ownerResolved: Boolean(ownerBotId) };
   }
   return { botId, threadId };
 }
@@ -547,10 +581,13 @@ function handleBotToggle(
   deps: SessionLifecycleHostDeps,
   store: SessionLifecycleStore,
   engine: SessionLifecycleEngine,
-  target: { botId: string; threadId?: string },
+  target: { botId: string; threadId?: string; ownerResolved?: boolean },
   body: { enabled?: boolean; clearOverride?: boolean },
   ctx: RouteAuthResponseCtx,
 ): boolean {
+  if (target.threadId && !target.ownerResolved && !deps.isOwnerOrAdmin(ctx.auth)) {
+    return ctx.json(ctx.res, 403, { error: "Forbidden." });
+  }
   if (!deps.mayChat(ctx.auth, target.botId)) return ctx.json(ctx.res, 403, { error: "Forbidden." });
   if (body.clearOverride === true) {
     store.clearBotOverride(target.botId);
@@ -588,6 +625,7 @@ async function handleToggleRoute(
   engine: SessionLifecycleEngine,
   ctx: RouteRequestWithUrlCtx,
 ): Promise<boolean> {
+  if (ctx.auth === null || ctx.auth === undefined) return ctx.json(ctx.res, 403, { error: "Forbidden." });
   const body = ToggleBodySchema.safeParse(await deps.readBody(ctx.req, 4_096).catch(() => null));
   if (!body.success) return ctx.json(ctx.res, 400, { error: "Invalid toggle payload." });
 
@@ -598,7 +636,7 @@ async function handleToggleRoute(
       deps,
       store,
       engine,
-      { botId: target.botId, threadId: target.threadId },
+      { botId: target.botId, threadId: target.threadId, ownerResolved: target.ownerResolved },
       { enabled: body.data.enabled, clearOverride: body.data.clearOverride },
       ctx,
     );
@@ -614,15 +652,14 @@ async function handleToggleRoute(
 
 async function parseAuthorizedThreadAction(
   deps: SessionLifecycleHostDeps,
-  ctx: RouteRequestCtx,
+  ctx: RouteRequestWithUrlCtx,
 ): Promise<ThreadActionBody | null> {
   const body = ThreadActionBodySchema.safeParse(await deps.readBody(ctx.req, 4_096).catch(() => null));
   if (!body.success) {
     ctx.json(ctx.res, 400, { error: "Invalid thread payload." });
     return null;
   }
-  if (!deps.mayChat(ctx.auth, body.data.botId)) {
-    ctx.json(ctx.res, 403, { error: "Forbidden." });
+  if (!verifyThreadOwnershipAndAuth(deps, ctx, { botId: body.data.botId, threadId: body.data.threadId, url: ctx.url })) {
     return null;
   }
   return body.data;
@@ -632,7 +669,7 @@ async function handleThreadActionRoute(
   deps: SessionLifecycleHostDeps,
   engine: SessionLifecycleEngine,
   path: string,
-  ctx: RouteRequestCtx,
+  ctx: RouteRequestWithUrlCtx,
 ): Promise<boolean> {
   const payload = await parseAuthorizedThreadAction(deps, ctx);
   if (!payload) return true;
@@ -698,11 +735,13 @@ async function handleFeatureEvalFeedbackRoute(
   deps: SessionLifecycleHostDeps,
   store: SessionLifecycleStore,
   evalClient: FeatureEvalClient,
-  ctx: RouteRequestCtx,
+  ctx: RouteRequestWithUrlCtx,
 ): Promise<boolean> {
   const body = EvalCollectBodySchema.safeParse(await deps.readBody(ctx.req, 64 * 1024).catch(() => null));
   if (!body.success) return ctx.json(ctx.res, 400, { error: "Invalid evaluation payload." });
-  if (!deps.mayChat(ctx.auth, body.data.botId)) return ctx.json(ctx.res, 403, { error: "Forbidden." });
+  if (!verifyThreadOwnershipAndAuth(deps, ctx, { botId: body.data.botId, threadId: body.data.threadId, url: ctx.url })) {
+    return true;
+  }
 
   const meta = deps.getThreadMeta(body.data.botId, body.data.threadId);
   const { execution: resolvedExecution, decisionId: resolvedDecisionId } = resolveEvalExecutionAttribution(
@@ -891,13 +930,13 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
         return handleToggleRoute(deps, store, engine, { req, res, url, auth, json });
       }
       if (THREAD_ACTION_PATHS.has(path)) {
-        return handleThreadActionRoute(deps, engine, path, { req, res, auth, json });
+        return handleThreadActionRoute(deps, engine, path, { req, res, url, auth, json });
       }
       if (path === SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH) {
         return handleRetryWithModelRoute(deps, { req, res, url, auth, json });
       }
       if (path === "/api/ext/feature-eval/feedback") {
-        return handleFeatureEvalFeedbackRoute(deps, store, evalClient, { req, res, auth, json });
+        return handleFeatureEvalFeedbackRoute(deps, store, evalClient, { req, res, url, auth, json });
       }
       return false;
     },

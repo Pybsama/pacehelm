@@ -8,6 +8,8 @@ export interface ThinkingEvalSample {
   /** Normalized task completion/correctness score in [0, 1]. */
   completion: number;
   outputTokens: number;
+  /** Optional explicit reasoning/thinking token count; takes precedence over outputTokens when provided. */
+  thinkingTokens?: number;
   totalTokens?: number;
   costUsd?: number;
   durationMs?: number;
@@ -34,13 +36,15 @@ export interface ThinkingEvalSummary {
   overthinkingCount: number;
   underthinkingCount: number;
   oacByBudget: BudgetOacPoint[];
-  /** Normalized trapezoidal AUC across output token budgets in [0, 1]. */
+  /** Exact closed-form normalized AUC of the step-function OAC curve over `[0, B_max]` in `[0, 1]`. */
   aucOac: number;
   /** Mean completion across underthinking_check samples in [0, 1]. */
   scoreUt: number;
   /** Harmonic mean of aucOac and scoreUt (OptimalThinkingBench F1_otb). */
   f1Otb: number;
   avgCompletion: number;
+  /** Mean explicit thinkingTokens across samples providing finite thinkingTokens, or null when absent. */
+  avgThinkingTokens: number | null;
   /** Mean completion gain relative to baseline single-model configuration (absolute completion delta). */
   gainOverBaseline: number | null;
   /** Percentage delta in total USD cost vs baselineCostUsd when baseline costs are provided. */
@@ -60,10 +64,36 @@ function round4(value: number): number {
   return Math.round(value * 10_000) / 10_000;
 }
 
+function finiteNonNeg(value: number | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function resolveSampleTokenCost(sample: ThinkingEvalSample): number {
+  if (typeof sample.thinkingTokens === "number" && Number.isFinite(sample.thinkingTokens)) {
+    return Math.max(0, sample.thinkingTokens);
+  }
+  if (typeof sample.outputTokens === "number" && Number.isFinite(sample.outputTokens)) {
+    return Math.max(0, sample.outputTokens);
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+function computeClosedFormAucOac(overSamples: readonly ThinkingEvalSample[], maxBudget: number): number {
+  if (overSamples.length === 0 || maxBudget <= 0) return 0;
+  let totalContribution = 0;
+  for (const sample of overSamples) {
+    if (sample.falseClarifyOrIsolate === true) continue;
+    const tokens = resolveSampleTokenCost(sample);
+    const areaRatio = tokens < maxBudget ? Math.max(0, 1 - tokens / maxBudget) : 0;
+    totalContribution += clamp01(sample.completion) * areaRatio;
+  }
+  return round4(totalContribution / overSamples.length);
+}
+
 /**
  * Evaluates agent routing outcomes jointly against overthinking (wasted reasoning tokens
  * or false orchestration on simple tasks) and underthinking (quality loss on hard tasks),
- * producing AUC_OAC, Score_ut, F1_otb, and absolute completion delta.
+ * producing exact closed-form AUC_OAC over `[0, B_max]`, Score_ut, F1_otb, and deltas.
  */
 export function evaluateOptimalThinking(
   samples: readonly ThinkingEvalSample[],
@@ -76,6 +106,7 @@ export function evaluateOptimalThinking(
   const rawBudgets = options?.budgets?.length ? options.budgets : DEFAULT_OVERTHINKING_BUDGETS;
   const budgets = [...new Set(rawBudgets.filter((b) => Number.isFinite(b) && b > 0))].sort((a, b) => a - b);
   const effectiveBudgets = budgets.length > 0 ? budgets : [...DEFAULT_OVERTHINKING_BUDGETS];
+  const maxB = effectiveBudgets[effectiveBudgets.length - 1]!;
   const warnTokens = options?.overthinkingWarnTokens ?? 1_200;
   const utFailThreshold = options?.underthinkingFailThreshold ?? 0.7;
 
@@ -85,31 +116,13 @@ export function evaluateOptimalThinking(
   const oacByBudget: BudgetOacPoint[] = effectiveBudgets.map((budgetTokens) => {
     if (overSamples.length === 0) return { budgetTokens, oac: 0 };
     const total = overSamples.reduce((sum, s) => {
-      const withinBudget = !s.falseClarifyOrIsolate && s.outputTokens <= budgetTokens;
+      const withinBudget = !s.falseClarifyOrIsolate && resolveSampleTokenCost(s) <= budgetTokens;
       return sum + (withinBudget ? clamp01(s.completion) : 0);
     }, 0);
     return { budgetTokens, oac: round4(total / overSamples.length) };
   });
 
-  let aucOac = 0;
-  if (overSamples.length > 0) {
-    if (oacByBudget.length === 1) {
-      aucOac = oacByBudget[0]!.oac;
-    } else {
-      const minB = oacByBudget[0]!.budgetTokens;
-      const maxB = oacByBudget[oacByBudget.length - 1]!.budgetTokens;
-      const span = maxB - minB;
-      if (span > 0) {
-        let area = 0;
-        for (let i = 0; i < oacByBudget.length - 1; i += 1) {
-          const left = oacByBudget[i]!;
-          const right = oacByBudget[i + 1]!;
-          area += ((left.oac + right.oac) / 2) * (right.budgetTokens - left.budgetTokens);
-        }
-        aucOac = round4(area / span);
-      }
-    }
-  }
+  const aucOac = computeClosedFormAucOac(overSamples, maxB);
 
   const scoreUt =
     underSamples.length > 0
@@ -122,6 +135,14 @@ export function evaluateOptimalThinking(
     samples.length > 0
       ? round4(samples.reduce((sum, s) => sum + clamp01(s.completion), 0) / samples.length)
       : 0;
+
+  const thinkingSamples = samples.filter(
+    (s) => typeof s.thinkingTokens === "number" && Number.isFinite(s.thinkingTokens),
+  );
+  const avgThinkingTokens =
+    thinkingSamples.length > 0
+      ? round4(thinkingSamples.reduce((sum, s) => sum + Math.max(0, s.thinkingTokens!), 0) / thinkingSamples.length)
+      : null;
 
   const gainSamples = samples.filter(
     (s) => typeof s.baselineCompletion === "number" && Number.isFinite(s.baselineCompletion),
@@ -152,7 +173,7 @@ export function evaluateOptimalThinking(
   }
 
   const overthinkingFlaggedIds = overSamples
-    .filter((s) => s.falseClarifyOrIsolate === true || s.outputTokens > warnTokens)
+    .filter((s) => s.falseClarifyOrIsolate === true || resolveSampleTokenCost(s) > warnTokens)
     .map((s) => s.id);
 
   const underthinkingFlaggedIds = underSamples
@@ -175,6 +196,7 @@ export function evaluateOptimalThinking(
     scoreUt,
     f1Otb,
     avgCompletion,
+    avgThinkingTokens,
     gainOverBaseline,
     costDeltaPct,
     overthinkingFlaggedIds,
@@ -182,6 +204,30 @@ export function evaluateOptimalThinking(
     cascadeCount,
     cascadeSuccessRate,
   };
+}
+
+function exceedsDifficultyThinkingCap(
+  difficulty: TaskDifficulty | undefined,
+  outTok: number | undefined,
+  thinkTok: number | undefined,
+  durMs: number | undefined,
+): boolean {
+  switch (difficulty) {
+    case "trivial":
+      return (
+        (thinkTok !== undefined && thinkTok > 400) ||
+        (outTok !== undefined && outTok > 800) ||
+        (durMs !== undefined && durMs > 20_000)
+      );
+    case "standard":
+      return (thinkTok !== undefined && thinkTok > 1_500) || (outTok !== undefined && outTok > 3_500);
+    case "complex":
+      return thinkTok !== undefined && thinkTok > 4_000;
+    case "deep_reasoning":
+      return thinkTok !== undefined && thinkTok > 8_000;
+    default:
+      return false;
+  }
 }
 
 /**
@@ -195,6 +241,7 @@ export function classifyThinkingBalance(input: {
   outcome?: string;
   failureKind?: FailureKind;
   outputTokens?: number;
+  thinkingTokens?: number;
   durationMs?: number;
   reworkCount?: number;
   hasExistingProject?: boolean;
@@ -208,37 +255,33 @@ export function classifyThinkingBalance(input: {
     return "unknown";
   }
 
-  const isLightweightTier = input.difficulty === "trivial" || input.difficulty === "standard";
   const failedOrReworked =
     input.outcome === "failed" ||
     input.outcome === "verified_rework" ||
     input.outcome === "rejected_rework" ||
     (typeof input.reworkCount === "number" && input.reworkCount > 0);
-
-  if (isLightweightTier && failedOrReworked) {
+  if (failedOrReworked) {
     return "underthinking";
   }
 
+  const outTok = finiteNonNeg(input.outputTokens);
+  const thinkTok = finiteNonNeg(input.thinkingTokens);
+  const durMs = finiteNonNeg(input.durationMs);
+
   const clarifyingTokenCap = input.hasExistingProject === true ? 2_500 : 1_200;
+  const clarifyingThinkingCap = input.hasExistingProject === true ? 1_600 : 800;
   const clarifyingDurationCapMs = input.hasExistingProject === true ? 90_000 : 30_000;
 
   if (
     input.phase === "clarifying" &&
-    ((typeof input.outputTokens === "number" && input.outputTokens > clarifyingTokenCap) ||
-      (typeof input.durationMs === "number" && input.durationMs > clarifyingDurationCapMs))
+    ((outTok !== undefined && outTok > clarifyingTokenCap) ||
+      (thinkTok !== undefined && thinkTok > clarifyingThinkingCap) ||
+      (durMs !== undefined && durMs > clarifyingDurationCapMs))
   ) {
     return "overthinking";
   }
 
-  if (
-    input.difficulty === "trivial" &&
-    ((typeof input.outputTokens === "number" && input.outputTokens > 800) ||
-      (typeof input.durationMs === "number" && input.durationMs > 20_000))
-  ) {
-    return "overthinking";
-  }
-
-  if (input.difficulty === "standard" && typeof input.outputTokens === "number" && input.outputTokens > 3_500) {
+  if (exceedsDifficultyThinkingCap(input.difficulty, outTok, thinkTok, durMs)) {
     return "overthinking";
   }
 

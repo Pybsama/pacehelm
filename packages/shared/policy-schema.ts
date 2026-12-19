@@ -175,9 +175,11 @@ export const TurnExecutionPolicySchema = z.strictObject({
 });
 export type TurnExecutionPolicy = z.infer<typeof TurnExecutionPolicySchema>;
 
+export const MAX_EPOCH_MS = 8_640_000_000_000_000;
+
 export const HarnessTelemetryEventSchema = z.strictObject({
   schemaVersion: z.literal(1),
-  at: z.number().int().nonnegative(),
+  at: z.number().int().nonnegative().max(MAX_EPOCH_MS),
   policyVersion: z.string().min(1).max(64),
   driverKind: z.string().min(1).max(64),
   model: z.string().min(1).max(160),

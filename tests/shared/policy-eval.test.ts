@@ -14,6 +14,8 @@ import {
   isSameModelId,
   modelVendor,
   normalizeProviderName,
+  resolveEffectiveDifficulty,
+  resolvePolicyEffectiveDifficulty,
   selectCascadeEscalationPolicy,
   type PolicyEvaluationInput,
 } from "../../packages/shared/policy-eval.ts";
@@ -553,5 +555,112 @@ describe("shared contracts and dual-axis policy evaluation", () => {
       ],
     });
     expect(blockedCrossProvider).toBeNull();
+  });
+
+  it("calibrates resolveEffectiveDifficulty with cumulative probabilities, single-step degrade, trivial gate, and cascade promotion", () => {
+    const tierMins = { trivial: 0.5, standard: 0.5, complex: 0.5, deep_reasoning: 0.6 };
+
+    // Cumulative probability fallback prevents borderline deep_reasoning from cliff-dropping to standard
+    expect(
+      resolveEffectiveDifficulty("deep_reasoning", 0.52, 0.6, { complex: 0.38, deep_reasoning: 0.52 }, tierMins),
+    ).toBe("complex");
+    expect(
+      resolveEffectiveDifficulty("deep_reasoning", 0.25, 0.6, { standard: 0.65, complex: 0.1, deep_reasoning: 0.25 }, tierMins),
+    ).toBe("standard");
+    expect(
+      resolveEffectiveDifficulty("complex", 0.42, 0.5, { standard: 0.4, complex: 0.42, deep_reasoning: 0.18 }, tierMins),
+    ).toBe("complex");
+    expect(
+      resolveEffectiveDifficulty("standard", 0.45, 0.5, { standard: 0.45, complex: 0.35, deep_reasoning: 0.2 }, tierMins),
+    ).toBe("complex");
+    expect(
+      resolveEffectiveDifficulty("trivial", 0.42, 0.5, { trivial: 0.42, standard: 0.38, complex: 0.2 }, tierMins),
+    ).toBe("standard");
+
+    // Without multi-class distribution, degrade by a single step (including trivial confidence gate)
+    expect(resolveEffectiveDifficulty("deep_reasoning", 0.52, 0.6)).toBe("complex");
+    expect(resolveEffectiveDifficulty("complex", 0.42, 0.5)).toBe("standard");
+    expect(resolveEffectiveDifficulty("trivial", 0.42, 0.5)).toBe("standard");
+    expect(resolveEffectiveDifficulty("trivial", 0.55, 0.5)).toBe("trivial");
+
+    // Policy wrapper & evaluateTurnExecutionPolicy forward difficultyProbs cleanly
+    expect(
+      resolvePolicyEffectiveDifficulty(DEFAULT_HARNESS_POLICY, "deep_reasoning", 0.52, {
+        complex: 0.38,
+        deep_reasoning: 0.52,
+      }),
+    ).toBe("complex");
+    const evaluated = evalPolicy({
+      scope: "intra_thread",
+      difficulty: "deep_reasoning",
+      difficultyP: 0.52,
+      difficultyProbs: { complex: 0.38, deep_reasoning: 0.52 },
+      offeredEffortLevels: ["low", "medium", "high"],
+    });
+    expect(evaluated.autoRoute?.difficulty).toBe("complex");
+    expect(evaluated.effortOverride).toBe("medium");
+
+    // Stage 3 Cascade jointly promotes effective difficulty one rung (standard -> complex, complex -> deep_reasoning)
+    const catalog = [
+      { id: "gpt-5-mini", provider: "openai", tier: "fast" as const, effortLevels: ["low", "medium", "high"] },
+      { id: "gpt-4.1", provider: "openai", tier: "balanced" as const, effortLevels: ["low", "medium", "high"] },
+      { id: "gpt-5", provider: "openai", tier: "flagship" as const, effortLevels: ["low", "medium", "high"] },
+    ];
+    expect(
+      selectCascadeEscalationPolicy({
+        policy: DEFAULT_HARNESS_POLICY,
+        driverKind: "codex",
+        currentModel: "gpt-5-mini",
+        difficulty: "standard",
+        difficultyP: 0.9,
+        catalogModels: catalog,
+      })?.policy.autoRoute?.difficulty,
+    ).toBe("complex");
+    expect(
+      selectCascadeEscalationPolicy({
+        policy: DEFAULT_HARNESS_POLICY,
+        driverKind: "codex",
+        currentModel: "gpt-4.1",
+        difficulty: "deep_reasoning",
+        difficultyP: 0.52,
+        difficultyProbs: { complex: 0.38, deep_reasoning: 0.52 },
+        catalogModels: catalog,
+      })?.policy.autoRoute?.difficulty,
+    ).toBe("deep_reasoning");
+  });
+
+  it("rejects blank/+priority catalog lookups and canonical namespace conflicts (P2-4)", () => {
+    const catalog = [
+      { id: "claude-sonnet-4-5", provider: "anthropic", tier: "balanced" as const },
+      { id: "gpt-4.1", provider: "openai", tier: "balanced" as const },
+      { id: "gpt-4.1+priority", provider: "openai", tier: "balanced" as const },
+    ];
+    expect(findCatalogModel(catalog, "")).toBeUndefined();
+    expect(findCatalogModel(catalog, "   ")).toBeUndefined();
+    expect(findCatalogModel(catalog, "+priority")).toBeUndefined();
+    expect(findCatalogModel(catalog, "GPT-4.1+PRIORITY")?.id).toBe("gpt-4.1+priority");
+    expect(findCatalogModel(catalog, "openai/claude-sonnet-4-5")).toBeUndefined();
+    expect(isSameModelId("us.anthropic.claude-sonnet-4-5", "openai/claude-sonnet-4-5")).toBe(false);
+    expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "")).toBeUndefined();
+    expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "+priority")).toBeUndefined();
+    expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "openai/claude-sonnet-4-5")).toBeUndefined();
+    expect(isSameModelId("openai/claude-sonnet-4-5", "claude-sonnet-4-5")).toBe(false);
+    expect(
+      findPolicyProfile(
+        {
+          ...DEFAULT_HARNESS_POLICY,
+          models: [{ id: "claude-sonnet-4-5", provider: "gateway", tier: "balanced" }],
+        },
+        "openai/claude-sonnet-4-5",
+      ),
+    ).toBeUndefined();
+    expect(
+      findCatalogModel(
+        [{ id: "claude-sonnet-4-5", provider: "gateway", tier: "balanced" as const }],
+        "openai/claude-sonnet-4-5",
+      ),
+    ).toBeUndefined();
+    expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "us.anthropic.claude-sonnet-4-5")?.id).toBe("claude-sonnet-4-5");
+    expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "codex/gpt-5")?.id).toBe("gpt-5");
   });
 });

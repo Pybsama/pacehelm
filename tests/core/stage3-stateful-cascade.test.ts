@@ -1135,4 +1135,95 @@ describe("Stage 3 Stateful Cascade core, handoff, telemetry & eval guards", () =
       expect(ctx.nested.items[0]?.keep).toBe("ok");
     }
   });
+
+  it("jointly calibrates borderline deep_reasoning: spawns Worker 1 as complex/balanced and promotes cascaded Worker 2 to deep_reasoning/flagship", async () => {
+    const dataDir = tempDirs.makeTempDir();
+    const workspaceDir = tempDirs.makeTempDir();
+    const store = new SessionLifecycleStore(dataDir);
+    let workerCounter = 0;
+    const judge = new SessionLifecycleJudgeClient({
+      gatewayBaseUrl: () => null,
+      gatewayToken: () => null,
+      defaultPolicy: makeStage3Policy({}, { checkpointMaxAutoFixRounds: 0, fullSignoffMaxAutoFixRounds: 0 }),
+      localDecide: async () => ({
+        ok: true,
+        provider: "local",
+        answers: {
+          intentClarity: { choice: "clear_actionable", pTop: 0.95 },
+          topicShift: { p: 0.05 },
+          needsIsolatedExec: { p: 0.95 },
+          taskDifficulty: {
+            choice: "deep_reasoning",
+            pTop: 0.52,
+            probabilities: { complex: 0.38, deep_reasoning: 0.52 },
+          },
+          executionKind: { choice: "workspace_build", pTop: 0.9 },
+          verificationTier: { choice: "checkpoint", pTop: 0.9 },
+        },
+      }),
+    });
+    const runtime: HarnessThreadRuntimeContext = {
+      driverKind: "codex",
+      instanceId: "inst-openai-main",
+      model: "gpt-4.1",
+      place: "local",
+      contextPct: 25,
+      offeredEffortLevels: ["low", "medium", "high", "xhigh"],
+      catalogModels: SAMPLE_CATALOG,
+    };
+    const engine = new SessionLifecycleEngine({
+      store,
+      judge,
+      getRecentExchanges: () => [
+        { role: "user", text: "prior context" },
+        { role: "assistant", text: "ready" },
+      ],
+      getContextUsagePct: () => ({ pct: runtime.contextPct, instanceId: runtime.instanceId }),
+      getThreadRuntime: () => runtime,
+      hasWorkspaceDiff: () => false,
+      getWorkspaceDir: () => workspaceDir,
+      startFresh: () => null,
+      spawnEphemeralWorker: async (input) => {
+        workerCounter += 1;
+        const workerId = `w-cal-${workerCounter}`;
+        input.onWorkerCreated?.(workerId);
+        return { workerThreadId: workerId };
+      },
+      sendToWorker: async () => false,
+      deleteWorkerTask: () => {},
+      appendMainNotice: () => {},
+      scheduleWarmCompact: () => {},
+      interruptWorker: async () => {},
+      replayWithPriorContext: async () => {},
+      broadcastState: () => {},
+    });
+
+    const start = await engine.beforeUserTurn({
+      botId: "b1",
+      threadId: "th-cal",
+      text: "Create app.js and verify syntax",
+    });
+    expect(start.kind).toBe("handled_by_worker");
+    expect(start.decision?.taskDifficulty).toBe("complex");
+    expect(start.decision?.verificationTier).toBe("checkpoint");
+    expect(store.getThread("th-cal").isolatedTask?.taskDifficulty).toBe("complex");
+    expect(store.getThread("th-cal").isolatedTask?.routeModel).toBe("gpt-4.1");
+
+    writeFileSync(join(workspaceDir, "app.js"), "const broken = ;\n");
+    await engine.afterTurn({
+      botId: "b1",
+      threadId: "w-cal-1",
+      ok: true,
+      stopped: false,
+      replyText: "Created `app.js`.",
+    });
+
+    const escalatedSnap = store.getThread("th-cal");
+    expect(escalatedSnap.isolatedTask?.workerThreadId).toBe("w-cal-2");
+    expect(escalatedSnap.isolatedTask?.routeModel).toBe("gpt-5");
+    expect(escalatedSnap.isolatedTask?.routeTier).toBe("flagship");
+    expect(escalatedSnap.isolatedTask?.taskDifficulty).toBe("deep_reasoning");
+    expect(escalatedSnap.lastDecision?.action).toBe("cascade_escalate");
+    expect(escalatedSnap.lastDecision?.taskDifficulty).toBe("deep_reasoning");
+  });
 });

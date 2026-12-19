@@ -1,6 +1,7 @@
 import { benchmarkRouting, replayQuota } from "../../packages/shared/routing-benchmark.ts";
 
 const models = ["small", "large"];
+const modelCosts = [1, 5] as const;
 const tasks = [
   { at: 0, agent: 0, hard: false, correct: [true, true] },
   { at: 1, agent: 1, hard: true, correct: [false, true] },
@@ -23,15 +24,24 @@ console.log("Synthetic replay | blocked tasks count as unsuccessful");
 for (const [name, order] of Object.entries(policies)) {
   const requests = tasks.map((task, i) => ({
     at: task.at, critical: task.hard,
-    choices: order(task, i).map(index => ({ model: models[index], pool: models[index], units: 1 })),
+    choices: order(task, i).map(index => ({
+      model: models[index]!,
+      pool: models[index]!,
+      units: 1,
+      cost: modelCosts[index]!,
+    })),
   }));
   const dynamic = name === "headroom";
   const snapshot = windows.map(w => ({ ...w, reserve: Number(dynamic && w.pool === "large") }));
-  const { decisions, blocked } = replayQuota(0, snapshot, requests, dynamic ? "headroom" : "ordered");
+  const { decisions, blocked, totalCost } = replayQuota(0, snapshot, requests, dynamic ? "headroom" : "ordered");
   const successes = tasks.filter((task, i) => task.correct[models.indexOf(decisions[i] ?? "")]).length;
-  console.log(name, { blocked, successes, decisions });
+  console.log(name, { blocked, successes, totalCost, decisions });
 }
 
 console.log("Unconstrained difficulty benchmark", benchmarkRouting(tasks.map(task => ({
-  dataset: "synthetic", correct: task.correct, selected: Number(task.hard),
+  dataset: "synthetic",
+  difficulty: task.hard ? "complex" : "trivial",
+  correct: task.correct,
+  costs: modelCosts,
+  selected: Number(task.hard),
 }))));

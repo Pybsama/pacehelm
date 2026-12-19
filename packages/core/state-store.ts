@@ -69,7 +69,8 @@ export class SessionLifecycleStore {
   private readonly filePath: string;
   private readonly flushDebounceMs: number;
   private data: PersistedLifecycleFile;
-  private dirty = false;
+  private stateVersion = 0;
+  private persistedVersion = 0;
   private dirReady = false;
   private writeSeq = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -127,30 +128,50 @@ export class SessionLifecycleStore {
     this.dirReady = true;
   }
 
-  private async writeSnapshotAsync(payload: string): Promise<void> {
+  private async writeSnapshotAsync(payload: string, targetVersion: number): Promise<boolean> {
     const tmp = `${this.filePath}.${process.pid}.${++this.writeSeq}.tmp`;
     try {
       await this.ensureParentDir();
       await writeFile(tmp, payload, { mode: 0o600 });
+      if (this.persistedVersion >= targetVersion) {
+        await unlink(tmp).catch(() => {});
+        return true;
+      }
       await rename(tmp, this.filePath);
+      if (this.persistedVersion > targetVersion) {
+        const latestVersion = this.stateVersion;
+        atomicWriteJsonSync(this.filePath, JSON.stringify(this.data, null, 2), ++this.writeSeq);
+        this.dirReady = true;
+        if (latestVersion > this.persistedVersion) {
+          this.persistedVersion = latestVersion;
+        }
+        return true;
+      }
+      if (targetVersion > this.persistedVersion) {
+        this.persistedVersion = targetVersion;
+      }
+      return true;
     } catch {
       await unlink(tmp).catch(() => {});
+      return false;
     }
   }
 
   private drainFlush(): Promise<void> {
     if (this.flushing) return this.flushing;
+    let lastOk = true;
     const run = (async () => {
-      while (this.dirty) {
+      while (this.persistedVersion < this.stateVersion) {
+        const targetVersion = this.stateVersion;
         this.evictOverflowThreads();
         const payload = JSON.stringify(this.data, null, 2);
-        this.dirty = false;
-        await this.writeSnapshotAsync(payload);
+        lastOk = await this.writeSnapshotAsync(payload, targetVersion);
+        if (!lastOk) break;
       }
     })();
     this.flushing = run.finally(() => {
       this.flushing = null;
-      if (this.dirty && !this.flushTimer) {
+      if (lastOk && this.persistedVersion < this.stateVersion && !this.flushTimer) {
         this.scheduleFlush();
       }
     });
@@ -168,7 +189,7 @@ export class SessionLifecycleStore {
 
   private persist(): void {
     this.evictOverflowThreads();
-    this.dirty = true;
+    this.stateVersion += 1;
     this.scheduleFlush();
   }
 
@@ -181,7 +202,7 @@ export class SessionLifecycleStore {
     if (this.flushing) {
       await this.flushing;
     }
-    if (this.dirty) {
+    if (this.persistedVersion < this.stateVersion) {
       await this.drainFlush();
     }
   }
@@ -192,13 +213,16 @@ export class SessionLifecycleStore {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    if (!this.dirty) return;
+    if (this.persistedVersion >= this.stateVersion) return;
+    const targetVersion = this.stateVersion;
     this.evictOverflowThreads();
     const payload = JSON.stringify(this.data, null, 2);
-    this.dirty = false;
     try {
       atomicWriteJsonSync(this.filePath, payload, ++this.writeSeq);
       this.dirReady = true;
+      if (targetVersion > this.persistedVersion) {
+        this.persistedVersion = targetVersion;
+      }
     } catch {}
   }
 

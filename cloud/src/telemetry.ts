@@ -1,4 +1,32 @@
-import { HarnessTelemetryEventSchema, type HarnessTelemetryEvent } from "../../packages/shared/policy-schema.ts";
+import {
+  HarnessTelemetryEventSchema,
+  MAX_EPOCH_MS,
+  type HarnessTelemetryEvent,
+} from "../../packages/shared/policy-schema.ts";
+
+export const TELEMETRY_RETENTION_MS = 14 * 86_400_000;
+export const RATE_LIMIT_RETENTION_MS = 2 * 86_400_000;
+
+/** Clamps or falls back an epoch millisecond timestamp to the valid ECMAScript Date range. */
+export function normalizeEpochMs(raw: number, fallbackMs: number): number {
+  if (Number.isFinite(raw) && raw >= 0 && raw <= MAX_EPOCH_MS) {
+    return Math.trunc(raw);
+  }
+  if (Number.isFinite(fallbackMs) && fallbackMs >= 0 && fallbackMs <= MAX_EPOCH_MS) {
+    return Math.trunc(fallbackMs);
+  }
+  return Math.trunc(Date.now());
+}
+
+function parseOptionalEpochMs(raw: unknown, fallbackMs: number): number | null {
+  if (raw === undefined) {
+    return normalizeEpochMs(fallbackMs, Date.now());
+  }
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > MAX_EPOCH_MS) {
+    return null;
+  }
+  return Math.trunc(raw);
+}
 
 export interface TelemetryBucketSummary {
   total: number;
@@ -197,9 +225,23 @@ export class PaceGateStateDO {
     this.schemaReady = true;
   }
 
-  private handleTelemetryWrite(bucketKey: string, event: HarnessTelemetryEvent): Response {
+  private async scheduleExpiryAlarm(retentionMs: number, writeMs: number): Promise<void> {
+    if (typeof this.state.storage.setAlarm !== "function") return;
+    try {
+      const nowMs = Date.now();
+      const alarmAt = Math.min(MAX_EPOCH_MS, Math.max(nowMs + 1_000, writeMs + retentionMs));
+      const existing = typeof this.state.storage.getAlarm === "function" ? await this.state.storage.getAlarm() : null;
+      if (existing === null || existing === undefined || alarmAt < existing) {
+        await this.state.storage.setAlarm(alarmAt);
+      }
+    } catch {
+      // Non-fatal: alarm scheduling must not break telemetry or rate-limit writes.
+    }
+  }
+
+  private async handleTelemetryWrite(bucketKey: string, event: HarnessTelemetryEvent): Promise<Response> {
     const d = computeTelemetryDeltas(event);
-    const updatedAt = Math.trunc(event.at);
+    const updatedAt = normalizeEpochMs(event.at, Date.now());
     const summary = this.state.storage.transactionSync(() => {
       this.state.storage.sql.exec(
         `INSERT INTO telemetry_buckets (
@@ -252,13 +294,15 @@ export class PaceGateStateDO {
         .toArray();
       return rows[0] ? rowToTelemetrySummary(rows[0]) : null;
     });
+    await this.scheduleExpiryAlarm(TELEMETRY_RETENTION_MS, updatedAt);
     return doJson({ ok: true, bucket: summary }, 200);
   }
 
-  private handleRateLimitConsume(rateKey: string, limit: number, nowMs: number): Response {
+  private async handleRateLimitConsume(rateKey: string, limit: number, nowMs: number): Promise<Response> {
     if (limit <= 0) {
       return doJson({ allowed: false, count: 0, limit }, 200);
     }
+    const safeNowMs = normalizeEpochMs(nowMs, Date.now());
     const result = this.state.storage.transactionSync(() => {
       const existingRows = this.state.storage.sql
         .exec<RateLimitRow>(`SELECT count FROM daily_rate_limits WHERE rate_key = ?`, rateKey)
@@ -275,11 +319,50 @@ export class PaceGateStateDO {
            updated_at = excluded.updated_at`,
         rateKey,
         nextCount,
-        Math.trunc(nowMs),
+        safeNowMs,
       );
       return { allowed: true, count: nextCount, limit };
     });
+    if (result.allowed) {
+      await this.scheduleExpiryAlarm(RATE_LIMIT_RETENTION_MS, safeNowMs);
+    }
     return doJson(result, 200);
+  }
+
+  async alarm(): Promise<void> {
+    this.ensureSchema();
+    const nowMs = Date.now();
+    const nextExpiryMs = this.state.storage.transactionSync(() => {
+      this.state.storage.sql.exec(
+        `DELETE FROM telemetry_buckets WHERE updated_at <= ?`,
+        nowMs - TELEMETRY_RETENTION_MS,
+      );
+      this.state.storage.sql.exec(
+        `DELETE FROM daily_rate_limits WHERE updated_at <= ?`,
+        nowMs - RATE_LIMIT_RETENTION_MS,
+      );
+      const telMinRow = this.state.storage.sql
+        .exec<{ min_at: number | null }>(`SELECT MIN(updated_at) AS min_at FROM telemetry_buckets`)
+        .toArray()[0];
+      const rlMinRow = this.state.storage.sql
+        .exec<{ min_at: number | null }>(`SELECT MIN(updated_at) AS min_at FROM daily_rate_limits`)
+        .toArray()[0];
+      const candidates: number[] = [];
+      if (typeof telMinRow?.min_at === "number" && Number.isFinite(telMinRow.min_at)) {
+        candidates.push(telMinRow.min_at + TELEMETRY_RETENTION_MS);
+      }
+      if (typeof rlMinRow?.min_at === "number" && Number.isFinite(rlMinRow.min_at)) {
+        candidates.push(rlMinRow.min_at + RATE_LIMIT_RETENTION_MS);
+      }
+      return candidates.length > 0 ? Math.min(...candidates) : null;
+    });
+    if (nextExpiryMs !== null && typeof this.state.storage.setAlarm === "function") {
+      try {
+        await this.state.storage.setAlarm(Math.min(MAX_EPOCH_MS, Math.max(nowMs + 1_000, nextExpiryMs)));
+      } catch {
+        // Non-fatal: alarm rescheduling must not crash the DO alarm handler.
+      }
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -329,8 +412,8 @@ export class PaceGateStateDO {
       const record = body as { rateKey?: unknown; limit?: unknown; nowMs?: unknown };
       const rateKey = typeof record.rateKey === "string" ? record.rateKey.trim() : "";
       const limit = typeof record.limit === "number" && Number.isFinite(record.limit) ? Math.floor(record.limit) : NaN;
-      const nowMs = typeof record.nowMs === "number" && Number.isFinite(record.nowMs) ? record.nowMs : Date.now();
-      if (!rateKey || rateKey.length > 512 || !Number.isFinite(limit)) {
+      const nowMs = parseOptionalEpochMs(record.nowMs, Date.now());
+      if (!rateKey || rateKey.length > 512 || !Number.isFinite(limit) || nowMs === null) {
         return doJson({ error: "invalid_rate_limit_request" }, 400);
       }
       return this.handleRateLimitConsume(rateKey, limit, nowMs);
@@ -364,12 +447,13 @@ export async function consumeDailyRateLimitViaDo(
   nowMs: number,
 ): Promise<{ allowed: boolean; count: number } | null> {
   const rateKey = `decider:day:${day}:${userId}`;
+  const safeNowMs = normalizeEpochMs(nowMs, Date.now());
   try {
     const stub = stateDo.get(stateDo.idFromName(`ratelimit:${day}:${userId}`));
     const res = await stub.fetch(`${DO_ORIGIN}/rate-limit/consume`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ rateKey, limit, nowMs }),
+      body: JSON.stringify({ rateKey, limit, nowMs: safeNowMs }),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { allowed?: unknown; count?: unknown };
@@ -384,7 +468,7 @@ export async function consumeDailyRateLimitViaDo(
 export async function recordHarnessTelemetry(
   kv: KVNamespace | undefined,
   event: HarnessTelemetryEvent,
-  options?: { stateDo?: DurableObjectNamespace },
+  options?: { stateDo?: DurableObjectNamespace; nowMs?: number },
 ): Promise<void> {
   console.log(
     "[pacegate-telemetry]",
@@ -405,7 +489,8 @@ export async function recordHarnessTelemetry(
     }),
   );
 
-  const day = new Date(event.at).toISOString().slice(0, 10);
+  const safeAt = normalizeEpochMs(event.at, options?.nowMs ?? Date.now());
+  const day = new Date(safeAt).toISOString().slice(0, 10);
   const bucketKey = `harness:telemetry:${day}:${event.driverKind}:${event.model}:${event.effort ?? "default"}`;
 
   if (options?.stateDo) {

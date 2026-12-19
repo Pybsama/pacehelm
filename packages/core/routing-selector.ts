@@ -7,7 +7,7 @@ import type {
   TurnExecutionPolicy,
 } from "../shared/contracts.ts";
 import { DEFAULT_HARNESS_POLICY } from "../shared/default-policy.ts";
-import { evaluateTurnExecutionPolicy } from "../shared/policy-eval.ts";
+import { evaluateTurnExecutionPolicy, type TaskDifficultyProbs } from "../shared/policy-eval.ts";
 
 export interface SelectTurnPolicyInput {
   policy?: HarnessPolicyBundle;
@@ -17,6 +17,7 @@ export interface SelectTurnPolicyInput {
   scope: "intra_thread" | "isolated_worker" | "fresh_turn";
   difficulty: TaskDifficulty;
   difficultyP: number;
+  difficultyProbs?: TaskDifficultyProbs;
   runtime?: HarnessThreadRuntimeContext;
   autoRouteEnabled: boolean;
   hasExistingProject?: boolean;
@@ -49,6 +50,7 @@ export function selectTurnExecutionPolicy(input: SelectTurnPolicyInput): TurnExe
     scope: input.scope,
     difficulty: input.difficulty,
     difficultyP: input.difficultyP,
+    ...(input.difficultyProbs ? { difficultyProbs: input.difficultyProbs } : {}),
     driverKind: runtime.driverKind,
     instanceId: runtime.instanceId,
     currentModel: runtime.model,

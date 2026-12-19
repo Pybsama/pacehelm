@@ -12,6 +12,7 @@ import {
   type VerificationTier,
 } from "../shared/contracts.ts";
 import { DEFAULT_HARNESS_POLICY } from "../shared/default-policy.ts";
+import { extractTaskDifficultyProbs, type TaskDifficultyProbs } from "../shared/policy-eval.ts";
 import { evaluateLayer0PreTurn, fallbackDifficultyFromSignals } from "./layer0-signals.ts";
 import type { BriefExchange } from "./readonly-policy.ts";
 
@@ -65,6 +66,7 @@ export interface PreTurnJudgeResult {
   needsIsolatedExecP: number;
   taskDifficulty: TaskDifficulty;
   taskDifficultyP: number;
+  taskDifficultyProbs?: TaskDifficultyProbs;
   executionKind?: ExecutionKind;
   executionKindP?: number;
   verificationTier?: VerificationTier;
@@ -99,7 +101,7 @@ export interface LocalDeciderAnswer {
     topicShift?: { p?: number };
     planConfirmed?: { p?: number };
     needsIsolatedExec?: { p?: number };
-    taskDifficulty?: { choice?: TaskDifficulty; pTop?: number };
+    taskDifficulty?: { choice?: TaskDifficulty; pTop?: number; probabilities?: TaskDifficultyProbs };
     executionKind?: { choice?: ExecutionKind; pTop?: number };
     verificationTier?: { choice?: VerificationTier; pTop?: number };
     clarifyAction?: { choice?: ClarifyAction; continueP?: number; exitP?: number };
@@ -330,6 +332,7 @@ function parseDeciderAnswers(
   needsIsolatedExecP: number;
   taskDifficulty: TaskDifficulty;
   taskDifficultyP: number;
+  taskDifficultyProbs?: TaskDifficultyProbs;
   executionKind?: ExecutionKind;
   executionKindP?: number;
   verificationTier?: VerificationTier;
@@ -370,6 +373,9 @@ function parseDeciderAnswers(
   const diffP = isTaskDifficulty(diffRaw?.choice)
     ? (finiteProb(diffRaw.probabilities, diffRaw.choice) ?? 0.72)
     : fallbackDiff.confidence;
+  const taskDifficultyProbs = isTaskDifficulty(diffRaw?.choice)
+    ? extractTaskDifficultyProbs(diffRaw?.probabilities)
+    : undefined;
   const kindParsed = parseExecutionKindChoice(kindRaw);
   const verificationTier = isVerificationTier(verifyRaw?.choice) ? verifyRaw.choice : undefined;
   const verificationTierP = verificationTier
@@ -385,6 +391,7 @@ function parseDeciderAnswers(
     needsIsolatedExecP,
     taskDifficulty: diffChoice,
     taskDifficultyP: diffP,
+    ...(taskDifficultyProbs ? { taskDifficultyProbs } : {}),
     ...(kindParsed.executionKind ? kindParsed : {}),
     ...(verificationTier ? { verificationTier, verificationTierP } : {}),
     ...(clarifyParsed.clarifyAction
@@ -845,6 +852,9 @@ export class SessionLifecycleJudgeClient {
             const diffP = isTaskDifficulty(local.answers.taskDifficulty?.choice)
               ? clampProb(local.answers.taskDifficulty?.pTop, 0.72)
               : fallbackDiff.confidence;
+            const taskDifficultyProbs = isTaskDifficulty(local.answers.taskDifficulty?.choice)
+              ? extractTaskDifficultyProbs(local.answers.taskDifficulty?.probabilities)
+              : undefined;
             return {
               layer: "layer1b_local",
               provider: local.provider ?? "local",
@@ -857,6 +867,7 @@ export class SessionLifecycleJudgeClient {
               needsIsolatedExecP: needsIso,
               taskDifficulty: diffChoice,
               taskDifficultyP: diffP,
+              ...(taskDifficultyProbs ? { taskDifficultyProbs } : {}),
               ...(isExecutionKind(local.answers.executionKind?.choice)
                 ? {
                     executionKind: local.answers.executionKind.choice,

@@ -103,3 +103,85 @@ it("rejects invalid policy values and enforces reserve=capacity, low remaining, 
   expect(belowReserve.decisions).toEqual([null, "one"]);
   expect(belowReserve.windows[0].remaining).toBe(0);
 });
+
+it("computes cost-weighted utility, stratified breakdowns, and Pareto frontier in benchmarkRouting", () => {
+  const trials = [
+    { dataset: "ds1", difficulty: "trivial", correct: [true, true], costs: [1, 5], selected: 0 },
+    { dataset: "ds1", difficulty: "complex", correct: [false, true], costs: [1, 5], selected: 1 },
+    { dataset: "ds2", difficulty: "trivial", correct: [true, true], costs: [1, 5], selected: 0 },
+    { dataset: "ds2", difficulty: "complex", correct: [false, true], costs: [1, 5], selected: 1 },
+  ];
+  const report = benchmarkRouting(trials, { costWeight: 0.25 });
+  expect(report.avgAcc).toBe(1);
+  expect(report.avgCost).toBe(3);
+  expect(report.singleCost).toEqual([1, 5]);
+  expect(report.bestIndex).toBe(1);
+  expect(report.bestCost).toBe(5);
+  expect(report.costSavingsVsBest).toBeCloseTo(0.4, 6);
+  expect(report.costWeightedScore).toBeCloseTo(1 - 0.25 * (3 / 5), 6);
+  expect(report.singleCostWeightedScore?.[0]).toBeCloseTo(0.5 - 0.25 * (1 / 5), 6);
+  expect(report.singleCostWeightedScore?.[1]).toBeCloseTo(1 - 0.25 * 1, 6);
+  expect(report.routerOnParetoFrontier).toBe(true);
+  expect(report.paretoFrontier.map((p) => p.kind)).toEqual(["model", "router"]);
+  expect(report.byDataset.ds1?.avgCost).toBe(3);
+  expect(report.byDifficulty.trivial?.avgAcc).toBe(1);
+  expect(report.byDifficulty.trivial?.avgCost).toBe(1);
+  expect(report.byDifficulty.complex?.avgCost).toBe(5);
+
+  // Dominated router is excluded from Pareto frontier
+  const dominated = benchmarkRouting([
+    { dataset: "ds1", correct: [true, true], costs: [1, 5], selected: 1 },
+  ]);
+  expect(dominated.routerOnParetoFrontier).toBe(false);
+  expect(dominated.paretoFrontier).toEqual([{ kind: "model", modelIndex: 0, avgAcc: 1, avgCost: 1 }]);
+
+  // Validation guards
+  expect(() => benchmarkRouting([{ ...a, costs: [1, 2] }, b])).toThrow(RangeError);
+  expect(() => benchmarkRouting([{ ...a, costs: [-1, 2] }])).toThrow(RangeError);
+  expect(() => benchmarkRouting([{ ...a, costs: [NaN, 2] }])).toThrow(RangeError);
+  expect(() => benchmarkRouting([{ ...a, difficulty: "  " }])).toThrow(RangeError);
+  expect(() => benchmarkRouting([a], { costWeight: -0.1 })).toThrow(RangeError);
+});
+
+it("applies cost penalty inside headroom policy without blocking quota-feasible choices", () => {
+  const ample = [
+    { pool: "cheap", capacity: 10, remaining: 10, periodMs: 10, resetsAt: 10 },
+    { pool: "pricey", capacity: 10, remaining: 10, periodMs: 10, resetsAt: 10 },
+  ];
+  const choices = [
+    { model: "flagship", pool: "pricey", units: 1, cost: 5 },
+    { model: "fast", pool: "cheap", units: 1, cost: 1 },
+  ];
+  const withPenalty = replayQuota(0, ample, [{ at: 0, choices }], "headroom", { costPenaltyWeight: 0.25 });
+  expect(withPenalty.decisions).toEqual(["fast"]);
+  expect(withPenalty.totalCost).toBe(1);
+
+  // When cheap pool headroom falls well below pricey pool beyond the penalty gap, switch to pricey
+  const drained = [
+    { pool: "cheap", capacity: 10, remaining: 2, periodMs: 10, resetsAt: 10 },
+    { pool: "pricey", capacity: 10, remaining: 10, periodMs: 10, resetsAt: 10 },
+  ];
+  const switched = replayQuota(0, drained, [{ at: 0, choices }], "headroom", { costPenaltyWeight: 0.25 });
+  expect(switched.decisions).toEqual(["flagship"]);
+  expect(switched.totalCost).toBe(5);
+
+  // Zero penalty restores pure headroom tie-breaking (input order)
+  const zeroPenalty = replayQuota(0, ample, [{ at: 0, choices }], "headroom", { costPenaltyWeight: 0 });
+  expect(zeroPenalty.decisions).toEqual(["flagship"]);
+
+  // Cost penalty never blocks a quota-feasible sole candidate
+  const soleExpensive = replayQuota(
+    0,
+    [{ pool: "pricey", capacity: 1, remaining: 1, periodMs: 10, resetsAt: 10 }],
+    [{ at: 0, choices: [{ model: "flagship", pool: "pricey", units: 1, cost: 100 }] }],
+    "headroom",
+    { costPenaltyWeight: 10 },
+  );
+  expect(soleExpensive.decisions).toEqual(["flagship"]);
+  expect(soleExpensive.blocked).toBe(0);
+
+  expect(() =>
+    replayQuota(0, ample, [{ at: 0, choices: [{ model: "bad", pool: "cheap", units: 1, cost: -1 }] }], "headroom"),
+  ).toThrow(RangeError);
+  expect(() => replayQuota(0, ample, [], "headroom", { costPenaltyWeight: -1 })).toThrow(RangeError);
+});

@@ -72,8 +72,8 @@ pnpm example
 安装后运行 `pnpm replay`。[合成示例](examples/minimal-agent/replay.ts) 在相同任务到达顺序下比较固定模型、按成员分配、轮询、耗尽后切换、按难度选择五种基线与动态分流策略。受阻任务计入未成功任务。示例不调用厂商，也不切换在线模型。
 
 - **额度回放**。[replayQuota](packages/shared/routing-benchmark.ts) 接收额度快照与按毫秒排序的请求。每个资源池用整数计量，全部固定窗口都有足够余额才扣减。恢复时刻先补满再分配，同一时刻按输入顺序处理。受阻返回 `null`，不排队。暂不模拟滑动窗口或并发预留。
-- **动态分流**。仅传入能胜任任务的候选。普通任务扣费后须保留各窗口的整数 `reserve`（默认 0），仅 `critical: true` 可使用预留。第四参数默认 `ordered`，按顺序选首个可用候选。传入 `headroom` 则比较各候选扣费并扣除适用预留后，各窗口剩余量占容量比例的最小值，选最大者，同分按输入顺序。示例为大模型预留 1 单位，难题标为关键。
-- **准确率评估**。以固定模型顺序提供完整的布尔结果矩阵。无额度约束的评测对各数据集等权平均。Gain@R 和 Gain@B 先逐数据集计算策略准确率除以基线准确率再减一。R 取均匀随机的期望，B 取全局最佳单模型。Gap@O 对一减去策略与逐任务理想准确率之比取平均。分母为零时对应指标返回 `null`。原有 `gainOverBaseline` 保留完成率绝对差值语义。
+- **动态分流**。仅传入能胜任任务的候选。普通任务扣费后须保留各窗口的整数 `reserve`（默认 0），仅 `critical: true` 可使用预留。第四参数默认 `ordered`，按顺序选首个可用候选。传入 `headroom` 则比较各候选扣费并扣除适用预留后，各窗口剩余量占容量比例的最小值（提供 `cost` 时可选扣除 `costPenaltyWeight * (cost / maxCost)` 成本惩罚），选最大者，同分按输入顺序。示例为大模型预留 1 单位、指定相对成本 `[1, 5]` 并将难题标为关键。
+- **准确率、成本与帕累托前沿**。以固定模型顺序提供完整的布尔结果矩阵（可选附带 `difficulty` 分层标签与各模型 `costs`）。无额度约束的评测对各数据集等权平均，输出 `byDataset` / `byDifficulty` 分层统计，并在提供 `costs` 时计算成本加权效用（`costWeightedScore`）、`costSavingsVsBest` 与非支配 `paretoFrontier`。Gain@R 和 Gain@B 先逐数据集计算策略准确率除以基线准确率再减一。R 取均匀随机的期望，B 取全局最佳单模型。Gap@O 对一减去策略与逐任务理想准确率之比取平均。分母为零时对应指标返回 `null`。原有 `gainOverBaseline` 保留完成率绝对差值语义。
 
 ### 运行全量检查与测试
 
@@ -242,9 +242,9 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下五�
 | --- | --- | --- | --- |
 | **RouteLLM** — Ong 等（ICLR 2025，[`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)） | 利用偏好数据学习弱/强模型路由，在成本与回答质量间取得平衡。 | **研究启发 + 路线图规划（`v0.4–v1.0`）** | 当前 `v0.1–v0.2` 通过规则双轴策略（[`policy-eval.ts`](packages/shared/policy-eval.ts)）与无状态多目标选路（[`route-scoring.ts`](packages/shared/route-scoring.ts)）完成分档，并由 [`telemetry.ts`](cloud/src/telemetry.ts) 持续积累签收/返工结果，为后续偏好训练边际收益路由提供基础。 |
 | **FrugalGPT** — Chen, Zaharia, & Zou（Stanford，[`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)） | 小模型回答后经评分门控，仅在质量不足时级联升级到大模型。 | **面向有状态 Agent 改造实现（`v0.1` 原地返工 + `v0.3` 有状态级联）** | 由于整轮重跑会破坏工具副作用与文件改动，PaceGate 将质量门控改造为隔离工作区内的 `L1`/`L2` 原地验证返工（[`verification-engine.ts`](packages/core/verification-engine.ts)）及继承原始基线的干净跨档接力（[`cascade-handoff.ts`](packages/core/cascade-handoff.ts)、[`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)）。 |
-| **LLMRouterBench** — Li 等（Findings of ACL 2026，[`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)） | 跨数据集比较路由准确率。 | 离线准确率指标 | [benchmarkRouting](packages/shared/routing-benchmark.ts) 按第 3.4 节计算准确率比值，随机基线取期望。成本曲线仍待实现。 |
+| **LLMRouterBench** — Li 等（Findings of ACL 2026，[`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)） | 跨数据集比较路由准确率。 | 离线准确率、成本与帕累托指标 | [benchmarkRouting](packages/shared/routing-benchmark.ts) 按第 3.4 节计算准确率比值（随机基线取期望），并支持可选成本加权效用、`byDataset`/`byDifficulty` 分层统计与非支配帕累托前沿。 |
 | **[Adaptive LLM Routing under Budget Constraints](https://arxiv.org/abs/2508.21141)** — Panda et al. (2025) | 上下文多臂老虎机与在线预算分配。 | 研究方向 | 共享周期窗口是本项目的模拟扩展，尚未启用在线学习。 |
-| **OptimalThinkingBench** — Aggarwal 等（Meta FAIR & CMU，[`arXiv:2508.13141`](https://arxiv.org/abs/2508.13141)） | 联合衡量简单任务的过度思考（overthinking）与复杂任务的推理不足（underthinking），防止“省 token 却做错难题”。 | **已直接实现（离线评估器 + 在线遥测打标）** | [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts) 直接实现了 $\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$ 与协调平均指标 $F_1^{\text{otb}}$（`evaluateOptimalThinking`），并在在线遥测中通过 `classifyThinkingBalance` 打标且排除基础设施故障（`infraFailed`）。 |
+| **OptimalThinkingBench** — Aggarwal 等（Meta FAIR & CMU，[`arXiv:2508.13141`](https://arxiv.org/abs/2508.13141)） | 联合衡量简单任务的过度思考（overthinking）与复杂任务的推理不足（underthinking），防止“省 token 却做错难题”。 | **已直接实现（离线评估器 + 在线遥测打标）** | [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts) 直接实现了 `[0, B_max]` 闭式解析 $\text{AUC}_{\text{OAC}}$、可选 `thinkingTokens`、$\text{Score}_{\text{ut}}$ 与协调平均指标 $F_1^{\text{otb}}$（`evaluateOptimalThinking`），并在在线遥测中通过 `classifyThinkingBalance` 对全难度非基础设施质量失败标记 `underthinking` 且排除基础设施故障（`infraFailed`）。 |
 
 如果您的研究或工程系统使用了 PaceGate 或其中的评测指标，请同时引用 PaceGate 与对应的基础研究论文（参见 [引用方式](#引用方式)）。
 

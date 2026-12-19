@@ -83,6 +83,30 @@ function createFakeSqlStorage() {
     } else if (sql.includes("FROM telemetry_buckets WHERE bucket_key = ?")) {
       const row = telemetry.get(String(bindings[0]));
       if (row) rows = [{ ...row } as unknown as T];
+    } else if (sql.startsWith("DELETE FROM telemetry_buckets WHERE updated_at <= ?")) {
+      const cutoff = Number(bindings[0]);
+      for (const [k, row] of telemetry.entries()) {
+        if (Number(row.updated_at ?? 0) <= cutoff) telemetry.delete(k);
+      }
+    } else if (sql.startsWith("DELETE FROM daily_rate_limits WHERE updated_at <= ?")) {
+      const cutoff = Number(bindings[0]);
+      for (const [k, row] of rateLimits.entries()) {
+        if (Number(row.updated_at ?? 0) <= cutoff) rateLimits.delete(k);
+      }
+    } else if (sql.startsWith("SELECT MIN(updated_at) AS min_at FROM telemetry_buckets")) {
+      let minAt: number | null = null;
+      for (const row of telemetry.values()) {
+        const at = Number(row.updated_at);
+        if (Number.isFinite(at) && (minAt === null || at < minAt)) minAt = at;
+      }
+      rows = [{ min_at: minAt } as unknown as T];
+    } else if (sql.startsWith("SELECT MIN(updated_at) AS min_at FROM daily_rate_limits")) {
+      let minAt: number | null = null;
+      for (const row of rateLimits.values()) {
+        const at = Number(row.updated_at);
+        if (Number.isFinite(at) && (minAt === null || at < minAt)) minAt = at;
+      }
+      rows = [{ min_at: minAt } as unknown as T];
     } else if (sql.startsWith("SELECT count FROM daily_rate_limits WHERE rate_key = ?")) {
       const row = rateLimits.get(String(bindings[0]));
       if (row) rows = [{ count: row.count } as unknown as T];
@@ -105,8 +129,11 @@ function createFakeSqlStorage() {
 export function mockStateDoNamespace(): {
   namespace: DurableObjectNamespace;
   getTelemetryBucket: (day: string, bucketKey: string) => Promise<Record<string, unknown> | null>;
+  getScheduledAlarm: (name: string) => number | null;
+  triggerAlarm: (name: string) => Promise<void>;
 } {
   const instances = new Map<string, PaceGateStateDO>();
+  const alarms = new Map<string, number | null>();
   const getOrCreate = (name: string): PaceGateStateDO => {
     const existing = instances.get(name);
     if (existing) return existing;
@@ -115,6 +142,10 @@ export function mockStateDoNamespace(): {
       storage: {
         sql,
         transactionSync: <T>(closure: () => T): T => closure(),
+        getAlarm: async () => alarms.get(name) ?? null,
+        setAlarm: async (scheduledTime: number | Date) => {
+          alarms.set(name, scheduledTime instanceof Date ? scheduledTime.getTime() : scheduledTime);
+        },
       },
     } as unknown as DurableObjectState;
     const inst = new PaceGateStateDO(state);
@@ -142,6 +173,12 @@ export function mockStateDoNamespace(): {
       if (!res.ok) return null;
       const body = (await res.json()) as { bucket?: Record<string, unknown> };
       return body.bucket ?? null;
+    },
+    getScheduledAlarm: (name: string) => alarms.get(name) ?? null,
+    triggerAlarm: async (name: string) => {
+      const inst = getOrCreate(name);
+      alarms.delete(name);
+      await inst.alarm();
     },
   };
 }

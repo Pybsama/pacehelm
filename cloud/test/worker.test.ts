@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
 import { createPaceGateCloudWorker, PaceGateStateDO } from "../src/index.ts";
 import { signPaceGateGatewayHeaders } from "../src/worker.ts";
+import { MAX_EPOCH_MS } from "../../packages/shared/policy-schema.ts";
+import { RATE_LIMIT_RETENTION_MS, TELEMETRY_RETENTION_MS } from "../src/telemetry.ts";
 import { resetDeciderRateLimitsForTests } from "../src/decider.ts";
 import { resetPolicyCacheForTests } from "../src/policy.ts";
 import { POLICIES_NONE, mockKvStore, mockStateDoNamespace } from "./helpers.ts";
@@ -993,5 +995,186 @@ describe("pacegate-cloud Worker", () => {
     expect(await consume()).toEqual({ allowed: true, count: 1, limit: 2 });
     expect(await consume()).toEqual({ allowed: true, count: 2, limit: 2 });
     expect(await consume()).toEqual({ allowed: false, count: 2, limit: 2 });
+  });
+
+  it("schedules DO expiry alarms, purges expired rows via alarm(), validates epoch bounds (P2-3), and falls back on empty seam header (P2-4)", async () => {
+    const stateDo = mockStateDoNamespace();
+    const nowMs = Date.now();
+    const expiredTelAt = nowMs - TELEMETRY_RETENTION_MS - 10_000;
+    const freshTelAt = nowMs - 1_000;
+
+    // Seed one expired and one unexpired telemetry bucket on the same DO instance
+    const telStub = stateDo.namespace.get(stateDo.namespace.idFromName("telemetry:ttl"));
+    const writeTel = async (bucketKey: string, at: number) =>
+      telStub.fetch("https://pacegate-state-do/telemetry", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          bucketKey,
+          event: {
+            schemaVersion: 1,
+            at,
+            policyVersion: "pacegate-default-v1",
+            driverKind: "codex",
+            model: "gpt-4.1",
+            phase: "direct",
+            action: "passthrough",
+            outcome: "completed",
+          },
+        }),
+      });
+    expect((await writeTel("old-bucket", expiredTelAt)).status).toBe(200);
+    expect((await writeTel("fresh-bucket", freshTelAt)).status).toBe(200);
+    expect(stateDo.getScheduledAlarm("telemetry:ttl")).not.toBeNull();
+
+    await stateDo.triggerAlarm("telemetry:ttl");
+    expect(
+      (await telStub.fetch("https://pacegate-state-do/telemetry?key=old-bucket")).status,
+    ).toBe(404);
+    expect(
+      (await telStub.fetch("https://pacegate-state-do/telemetry?key=fresh-bucket")).status,
+    ).toBe(200);
+    // Unexpired row keeps a rescheduled alarm
+    expect(stateDo.getScheduledAlarm("telemetry:ttl")).not.toBeNull();
+
+    // Rate-limit DO schedules alarm and rejects invalid nowMs values with 400
+    const rlStub = stateDo.namespace.get(stateDo.namespace.idFromName("ratelimit:ttl"));
+    const postRl = async (body: Record<string, unknown>) =>
+      rlStub.fetch("https://pacegate-state-do/rate-limit/consume", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ rateKey: "k-ttl", limit: 3, ...body }),
+      });
+    expect((await postRl({ nowMs: nowMs - RATE_LIMIT_RETENTION_MS - 1_000 })).status).toBe(200);
+    expect(stateDo.getScheduledAlarm("ratelimit:ttl")).not.toBeNull();
+    expect((await postRl({ nowMs: -1 })).status).toBe(400);
+    expect((await postRl({ nowMs: MAX_EPOCH_MS + 1 })).status).toBe(400);
+    expect((await postRl({ nowMs: "not-a-number" })).status).toBe(400);
+    await stateDo.triggerAlarm("ratelimit:ttl");
+    // Expired rate-limit row was purged, so next consume starts fresh at count=1
+    const rlAfterAlarm = (await (await postRl({ nowMs })).json()) as { allowed: boolean; count: number };
+    expect(rlAfterAlarm).toEqual({ allowed: true, count: 1, limit: 3 });
+
+    // Worker /v1/harness/telemetry rejects at > MAX_EPOCH_MS with 400
+    const worker = createPaceGateCloudWorker({
+      enableLegacySystemOne: true,
+      legacySeamHeader: "x-legacy-seam",
+      now: () => FIXED_NOW_MS,
+    });
+    const env = withAuthEnv({
+      AI: { run: vi.fn(async () => ({ answers: { topicShift: { noul: 0.2 } } })) },
+      HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
+      HARNESS_STATE_DO: stateDo.namespace,
+    });
+    const badAtRes = await worker.fetch(
+      new Request("https://internal/v1/harness/telemetry", {
+        method: "POST",
+        headers: await signedHeaders("POST", "/v1/harness/telemetry", "usr_ttl", "free", {
+          "content-type": "application/json",
+        }),
+        body: JSON.stringify({
+          schemaVersion: 1,
+          at: MAX_EPOCH_MS + 1,
+          policyVersion: "pacegate-default-v1",
+          driverKind: "codex",
+          model: "gpt-4.1",
+          phase: "direct",
+          action: "passthrough",
+          outcome: "completed",
+        }),
+      }),
+      env,
+    );
+    expect(badAtRes.status).toBe(400);
+
+    // P2-4: empty/whitespace x-pacegate-seam falls back to legacySeamHeader, invalid non-empty returns 400
+    const sysHeaders = await signedHeaders("POST", "/v1/systemone", "usr_seam2", "free", {
+      "content-type": "application/json",
+    });
+    const sysBody = JSON.stringify({
+      state: { ok: true },
+      questions: { topicShift: { type: "noul", instructions: "shifted?" } },
+    });
+    expect(
+      (
+        await worker.fetch(
+          new Request("https://internal/v1/systemone", {
+            method: "POST",
+            headers: { ...sysHeaders, "x-pacegate-seam": "   ", "x-legacy-seam": "sessionLifecycle" },
+            body: sysBody,
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await worker.fetch(
+          new Request("https://internal/v1/systemone", {
+            method: "POST",
+            headers: { ...sysHeaders, "x-pacegate-seam": "unknownSeam", "x-legacy-seam": "sessionLifecycle" },
+            body: sysBody,
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(400);
+  });
+
+  it("forwards difficultyProbs in /v1/harness/decide for smooth cumulative difficulty fallback", async () => {
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
+      AI: {
+        run: vi.fn(async () => ({
+          answers: {
+            intentClarity: { choice: "clear_actionable", probabilities: { clear_actionable: 0.9 } },
+            topicShift: { noul: 0.05 },
+            needsIsolatedExec: { noul: 0.1 },
+            taskDifficulty: {
+              choice: "deep_reasoning",
+              probabilities: { standard: 0.1, complex: 0.38, deep_reasoning: 0.52 },
+            },
+          },
+        })),
+      },
+      HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
+    });
+
+    const res = await worker.fetch(
+      new Request("https://internal/v1/harness/decide", {
+        method: "POST",
+        headers: await signedHeaders("POST", "/v1/harness/decide", "usr_cum", "pro", {
+          "content-type": "application/json",
+        }),
+        body: JSON.stringify({
+          seam: "sessionLifecycle",
+          phase: "direct",
+          state: { currentMessage: "Refactor routing pipeline across modules" },
+          questions: {
+            intentClarity: { type: "choice", instructions: "classify", criteria: { clear_small: "s", clear_actionable: "a" } },
+            topicShift: { type: "noul", instructions: "shift" },
+            needsIsolatedExec: { type: "noul", instructions: "iso" },
+            taskDifficulty: {
+              type: "choice",
+              instructions: "diff",
+              criteria: { standard: "st", complex: "cx", deep_reasoning: "d" },
+            },
+          },
+          runtime: {
+            driverKind: "codex",
+            model: "gpt-4.1",
+            offeredEffortLevels: ["low", "medium", "high"],
+            autoRoute: true,
+          },
+        }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      recommendedPolicy?: { effortOverride?: string; autoRoute?: { difficulty?: string } };
+    };
+    expect(body.recommendedPolicy?.autoRoute?.difficulty).toBe("complex");
+    expect(body.recommendedPolicy?.effortOverride).toBe("medium");
   });
 });

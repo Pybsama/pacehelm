@@ -1,11 +1,16 @@
 import { z } from "zod";
 import type { ExecutionKind } from "../../packages/shared/contracts.ts";
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
-import { evaluateTurnExecutionPolicy, findPolicyProfile } from "../../packages/shared/policy-eval.ts";
+import {
+  evaluateTurnExecutionPolicy,
+  extractTaskDifficultyProbs,
+  findPolicyProfile,
+  type TaskDifficultyProbs,
+} from "../../packages/shared/policy-eval.ts";
 import type { HarnessPolicyBundle, TaskDifficulty, TurnExecutionPolicy } from "../../packages/shared/policy-schema.ts";
 import { HarnessDecideRequestSchema } from "../../packages/shared/wire.ts";
 import { loadActivePolicy } from "./policy.ts";
-import { consumeDailyRateLimitViaDo, resolveStateDoNamespace } from "./telemetry.ts";
+import { consumeDailyRateLimitViaDo, normalizeEpochMs, resolveStateDoNamespace } from "./telemetry.ts";
 
 export const WORKERS_AI_DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4";
 export const WORKERS_AI_DEFAULT_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
@@ -357,7 +362,8 @@ async function runDeciderCascade(
     return { ok: false as const, response: jsonResponse({ error: "decider_not_configured" }, 503) };
   }
 
-  const rate = checkRateLimit(caller.userId, caller.plan, nowMs);
+  const safeNowMs = normalizeEpochMs(nowMs, Date.now());
+  const rate = checkRateLimit(caller.userId, caller.plan, safeNowMs);
   if (!rate.allowed) {
     return {
       ok: false as const,
@@ -369,13 +375,13 @@ async function runDeciderCascade(
     };
   }
 
-  const day = new Date(nowMs).toISOString().slice(0, 10);
+  const day = new Date(safeNowMs).toISOString().slice(0, 10);
   const limits = PLAN_LIMITS[caller.plan] ?? PLAN_LIMITS.free;
-  const dayRetryAfterSec = Math.max(1, Math.ceil(((Math.floor(nowMs / 86_400_000) + 1) * 86_400_000 - nowMs) / 1_000));
+  const dayRetryAfterSec = Math.max(1, Math.ceil(((Math.floor(safeNowMs / 86_400_000) + 1) * 86_400_000 - safeNowMs) / 1_000));
   const stateDo = resolveStateDoNamespace(env);
   let handledByDo = false;
   if (stateDo) {
-    const doLimit = await consumeDailyRateLimitViaDo(stateDo, day, caller.userId, limits.perDay, nowMs);
+    const doLimit = await consumeDailyRateLimitViaDo(stateDo, day, caller.userId, limits.perDay, safeNowMs);
     if (doLimit) {
       handledByDo = true;
       if (!doLimit.allowed) {
@@ -485,9 +491,10 @@ export async function handleLegacySystemOne(
   nowMs = Date.now(),
   options?: DeciderResolutionOptions,
 ): Promise<Response> {
-  const primarySeam = request.headers.get("x-pacegate-seam");
-  const legacySeam = options?.legacySeamHeader ? request.headers.get(options.legacySeamHeader) : null;
-  const seam = (primarySeam ?? legacySeam ?? "").trim();
+  const primarySeam = request.headers.get("x-pacegate-seam")?.trim() || "";
+  const legacyHeaderName = options?.legacySeamHeader?.trim() || "";
+  const legacySeam = legacyHeaderName ? (request.headers.get(legacyHeaderName)?.trim() || "") : "";
+  const seam = primarySeam || legacySeam;
   if (!ALLOWED_DECIDER_SEAMS.has(seam)) {
     return jsonResponse({ error: "invalid_seam" }, 400);
   }
@@ -534,6 +541,7 @@ function isExecutionKind(v: unknown): v is ExecutionKind {
 function resolveDifficultyFromAnswers(answers: Record<string, unknown>): {
   difficulty: TaskDifficulty;
   difficultyP: number;
+  difficultyProbs?: TaskDifficultyProbs;
 } {
   const diffRaw = answers.taskDifficulty as { choice?: unknown; probabilities?: Record<string, unknown> } | undefined;
   const isoRaw = answers.needsIsolatedExec as { noul?: unknown } | undefined;
@@ -541,7 +549,12 @@ function resolveDifficultyFromAnswers(answers: Record<string, unknown>): {
   if (isDifficulty(diffRaw?.choice)) {
     const diffProbRaw = diffRaw.probabilities?.[diffRaw.choice];
     const difficultyP = typeof diffProbRaw === "number" && Number.isFinite(diffProbRaw) ? diffProbRaw : 0.72;
-    return { difficulty: diffRaw.choice, difficultyP };
+    const difficultyProbs = extractTaskDifficultyProbs(diffRaw.probabilities);
+    return {
+      difficulty: diffRaw.choice,
+      difficultyP,
+      ...(difficultyProbs ? { difficultyProbs } : {}),
+    };
   }
   let difficulty: TaskDifficulty = "standard";
   if (clarityRaw?.choice === "clear_small") {
@@ -606,7 +619,7 @@ export async function handleHarnessDecide(
   const clarityRaw = answers.intentClarity as { choice?: unknown } | undefined;
   const kindRaw = answers.executionKind as { choice?: unknown } | undefined;
   const executionKind: ExecutionKind = isExecutionKind(kindRaw?.choice) ? kindRaw.choice : "workspace_build";
-  const { difficulty, difficultyP } = resolveDifficultyFromAnswers(answers);
+  const { difficulty, difficultyP, difficultyProbs } = resolveDifficultyFromAnswers(answers);
 
   let recommendedPolicy: TurnExecutionPolicy | undefined;
   if (parsed.data.runtime) {
@@ -632,6 +645,7 @@ export async function handleHarnessDecide(
       scope,
       difficulty,
       difficultyP,
+      ...(difficultyProbs ? { difficultyProbs } : {}),
       driverKind: rt.driverKind,
       currentModel: rt.model,
       ...(rt.tierHint ? { tierHint: rt.tierHint } : {}),

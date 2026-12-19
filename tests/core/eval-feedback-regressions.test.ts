@@ -839,4 +839,123 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
       thinkingBalance: "underthinking",
     });
   });
+
+  it("enforces POST auth, ownership, and IDOR validation across thread actions, retry, feedback, and toggle (P2-2)", async () => {
+    const dir = makeTempDir();
+    let nextBody: unknown = {};
+    const lc = createSessionLifecycle({
+      dataDir: dir,
+      appVersion: () => "0.2.0",
+      controlPlaneUrl: () => null,
+      gatewayBaseUrl: () => null,
+      userToken: () => null,
+      defaultPolicy: DEFAULT_HARNESS_POLICY,
+      getRecentExchanges: () => [],
+      getThreadMeta: () => ({ driverKind: "codex", model: "gpt-4.1", place: "local", contextPct: 10 }),
+      hasWorkspaceDiff: () => false,
+      startFresh: () => null,
+      spawnEphemeralWorker: async () => null,
+      sendToWorker: async () => false,
+      deleteWorkerTask: () => {},
+      appendMainNotice: () => {},
+      scheduleWarmCompact: () => {},
+      interruptWorker: async () => {},
+      replayWithPriorContext: async () => {},
+      broadcastLifecycle: () => {},
+      botIdForMainThread: (tid) => (tid === "th-a" ? "bot-a" : tid === "th-b" ? "bot-b" : undefined),
+      readBody: async () => nextBody,
+      mayChat: (auth, botId) => (auth as { allow?: string[] } | null)?.allow?.includes(botId) ?? false,
+      isOwnerOrAdmin: (auth) => Boolean((auth as { admin?: boolean } | null)?.admin),
+    });
+
+    const invokePost = async (urlStr: string, auth: unknown, body: unknown) => {
+      nextBody = body;
+      const url = new URL(`http://127.0.0.1${urlStr}`);
+      let status = 0;
+      let resBody: unknown = null;
+      await lc.handleRoute({
+        req: {} as IncomingMessage,
+        res: {} as ServerResponse,
+        path: url.pathname,
+        url,
+        method: "POST",
+        auth,
+        json: (_r, s, b) => {
+          status = s;
+          resBody = b;
+          return true;
+        },
+        pass: Symbol("pass"),
+      });
+      return { status, body: resBody };
+    };
+
+    const userA = { admin: false, allow: ["bot-a"] };
+    const adminAll = { admin: true, allow: ["bot-a", "bot-b"] };
+
+    const threadActionPaths = [
+      "/api/ext/session-lifecycle/skip-clarify",
+      "/api/ext/session-lifecycle/stop-isolated",
+      "/api/ext/session-lifecycle/abandon-isolated",
+      "/api/ext/session-lifecycle/accept-isolated",
+      "/api/ext/session-lifecycle/verify-isolated",
+      "/api/ext/session-lifecycle/undo-fresh",
+    ];
+    for (const actionPath of threadActionPaths) {
+      expect((await invokePost(actionPath, null, { botId: "bot-a", threadId: "th-a" })).status, `${actionPath}:null`).toBe(403);
+      expect((await invokePost(actionPath, undefined, { botId: "bot-a", threadId: "th-a" })).status, `${actionPath}:undef`).toBe(403);
+      expect((await invokePost(actionPath, userA, { botId: "bot-a", threadId: "th-b" })).status, `${actionPath}:cross-thread`).toBe(400);
+      expect((await invokePost(actionPath, userA, { botId: "bot-a", threadId: "th-unknown" })).status, `${actionPath}:unknown`).toBe(403);
+      expect((await invokePost(actionPath, userA, { botId: "   ", threadId: "th-a" })).status, `${actionPath}:blank-bot`).toBe(400);
+      expect((await invokePost(actionPath, userA, { botId: "bot-a", threadId: "   " })).status, `${actionPath}:blank-thread`).toBe(400);
+      expect((await invokePost(`${actionPath}?botId=bot-b`, userA, { botId: "bot-a", threadId: "th-a" })).status, `${actionPath}:q-mismatch`).toBe(400);
+    }
+
+    // retry-with-model IDOR & auth guards
+    const retryPayload = {
+      botId: "bot-a",
+      threadId: "th-a",
+      messageId: "m1",
+      modelSelection: { instanceId: "inst-1", model: "gpt-4.1" },
+    };
+    expect((await invokePost("/api/ext/session-lifecycle/retry-with-model", null, retryPayload)).status).toBe(403);
+    expect(
+      (await invokePost("/api/ext/session-lifecycle/retry-with-model", userA, { ...retryPayload, threadId: "th-b" })).status,
+    ).toBe(400);
+    expect(
+      (await invokePost("/api/ext/session-lifecycle/retry-with-model", userA, { ...retryPayload, threadId: "th-unknown" })).status,
+    ).toBe(403);
+
+    // feature-eval/feedback IDOR, whitespace & auth guards
+    const evalPayload = {
+      featureKey: "session-lifecycle",
+      releaseVersion: "0.2.0",
+      targetKind: "message",
+      botId: "bot-a",
+      threadId: "th-a",
+      contextMode: "metadata_only",
+      rating: "good",
+      previewOnly: true,
+    };
+    expect((await invokePost("/api/ext/feature-eval/feedback", null, evalPayload)).status).toBe(403);
+    expect((await invokePost("/api/ext/feature-eval/feedback", userA, { ...evalPayload, threadId: "th-b" })).status).toBe(400);
+    expect((await invokePost("/api/ext/feature-eval/feedback", userA, { ...evalPayload, threadId: "th-unknown" })).status).toBe(403);
+    expect((await invokePost("/api/ext/feature-eval/feedback", userA, { ...evalPayload, botId: "   " })).status).toBe(400);
+    expect((await invokePost("/api/ext/feature-eval/feedback", userA, evalPayload)).status).toBe(200);
+
+    // toggle auth & cross-bot threadId checks
+    expect((await invokePost("/api/ext/session-lifecycle/toggle", null, { botId: "bot-a", enabled: false })).status).toBe(403);
+    expect(
+      (await invokePost("/api/ext/session-lifecycle/toggle?threadId=th-b", userA, { botId: "bot-a", threadId: "th-a", enabled: false })).status,
+    ).toBe(400);
+    expect(
+      (await invokePost("/api/ext/session-lifecycle/toggle", adminAll, { botId: "bot-a", threadId: "th-b", enabled: false })).status,
+    ).toBe(400);
+    expect(
+      (await invokePost("/api/ext/session-lifecycle/toggle", userA, { botId: "bot-a", threadId: "th-unknown", enabled: false })).status,
+    ).toBe(403);
+    expect(
+      (await invokePost("/api/ext/session-lifecycle/toggle", userA, { botId: "bot-a", threadId: "th-a", enabled: false })).status,
+    ).toBe(200);
+  });
 });

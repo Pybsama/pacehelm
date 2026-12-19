@@ -3731,4 +3731,109 @@ describe("Isolated worker hardening (interrupt propagation, host APIs, concurren
     expect(accepted.isolatedTask?.status).toBe("completed");
     expect(store.getMetrics().verifyUserAcceptedCount).toBe(1);
   });
+
+  it("prevents stale async flushes from overwriting newer flushSync state via stateVersion tracking (P2-1)", async () => {
+    const dir = makeTempDir();
+    const stateFile = join(dir, "session-lifecycle", "state.json");
+    const store = new SessionLifecycleStore(dir, { flushDebounceMs: 50 });
+
+    store.patchThread("race-a", { turnsSinceFreshOrCompact: 1 });
+    const inFlightFlush = store.flush();
+    // Mutate and flushSync immediately while the older async flush is in flight
+    store.patchThread("race-a", { turnsSinceFreshOrCompact: 99 });
+    store.patchThread("race-b", { turnsSinceFreshOrCompact: 2 });
+    store.flushSync();
+
+    // Sync persistence must already be visible immediately after flushSync()
+    const syncReload = JSON.parse(readFileSync(stateFile, "utf8")) as {
+      threads: Record<string, { turnsSinceFreshOrCompact: number }>;
+    };
+    expect(syncReload.threads["race-a"]?.turnsSinceFreshOrCompact).toBe(99);
+    expect(syncReload.threads["race-b"]?.turnsSinceFreshOrCompact).toBe(2);
+
+    // After the earlier async flush settles, newer state must remain intact
+    await inFlightFlush;
+    const afterAsyncReload = new SessionLifecycleStore(dir);
+    expect(afterAsyncReload.getThread("race-a").turnsSinceFreshOrCompact).toBe(99);
+    expect(afterAsyncReload.getThread("race-b").turnsSinceFreshOrCompact).toBe(2);
+
+    // Calling flush() followed by flushSync() with another update persists cleanly
+    store.patchThread("race-c", { turnsSinceFreshOrCompact: 3 });
+    await store.flush();
+    store.patchThread("race-c", { turnsSinceFreshOrCompact: 4 });
+    store.flushSync();
+    expect(new SessionLifecycleStore(dir).getThread("race-c").turnsSinceFreshOrCompact).toBe(4);
+  });
+
+  it("unifies effective difficulty across decision, isolated card, and resolveVerificationTier", async () => {
+    const dir = makeTempDir();
+    const store = new SessionLifecycleStore(dir);
+    const judge = new SessionLifecycleJudgeClient({
+      gatewayBaseUrl: () => null,
+      gatewayToken: () => null,
+      localDecide: async () => ({
+        ok: true,
+        provider: "test-local",
+        answers: {
+          intentClarity: { choice: "clear_actionable", pTop: 0.94 },
+          topicShift: { p: 0.05 },
+          needsIsolatedExec: { p: 0.92 },
+          // Borderline deep_reasoning (0.52 < 0.60) with complex mass (0.40) -> effective "complex"
+          taskDifficulty: { choice: "deep_reasoning", pTop: 0.52, probabilities: { complex: 0.4, deep_reasoning: 0.52 } },
+          executionKind: { choice: "workspace_build", pTop: 0.9 },
+          verificationTier: { choice: "checkpoint", pTop: 0.8 },
+        },
+      }),
+    });
+    const spawnedPolicies: TurnExecutionPolicy[] = [];
+    const engine = new SessionLifecycleEngine({
+      store,
+      judge,
+      getRecentExchanges: () => [
+        { role: "user", text: "prior context" },
+        { role: "assistant", text: "ready" },
+      ],
+      getContextUsagePct: () => ({ pct: 25, instanceId: "inst-1" }),
+      getThreadRuntime: () => ({
+        driverKind: "codex",
+        instanceId: "inst-1",
+        model: "gpt-4.1",
+        place: "local",
+        contextPct: 25,
+        offeredEffortLevels: ["low", "medium", "high"],
+        catalogModels: [
+          { id: "gpt-4.1", provider: "openai", tier: "balanced", effortLevels: ["low", "medium", "high"] },
+          { id: "gpt-5", provider: "openai", tier: "flagship", effortLevels: ["low", "medium", "high"] },
+        ],
+      }),
+      hasWorkspaceDiff: () => false,
+      startFresh: () => null,
+      spawnEphemeralWorker: async ({ policy, onWorkerCreated }) => {
+        if (policy) spawnedPolicies.push(policy);
+        onWorkerCreated?.("w-eff-1");
+        return { workerThreadId: "w-eff-1" };
+      },
+      sendToWorker: async () => true,
+      deleteWorkerTask: () => {},
+      appendMainNotice: () => {},
+      scheduleWarmCompact: () => {},
+      interruptWorker: async () => {},
+      replayWithPriorContext: async () => {},
+      broadcastState: () => {},
+    });
+
+    const outcome = await engine.beforeUserTurn({
+      botId: "b1",
+      threadId: "t-eff-diff",
+      text: "Refactor helper module cleanly",
+    });
+    expect(outcome.kind).toBe("handled_by_worker");
+    // Must match effective difficulty "complex" across policy, decision, card, AND verificationTier ("checkpoint")
+    expect(outcome.policy?.autoRoute?.difficulty).toBe("complex");
+    expect(outcome.decision?.taskDifficulty).toBe("complex");
+    expect(outcome.decision?.verificationTier).toBe("checkpoint");
+    expect(store.getThread("t-eff-diff").isolatedTask?.taskDifficulty).toBe("complex");
+    expect(store.getThread("t-eff-diff").isolatedTask?.verificationTier).toBe("checkpoint");
+    expect(spawnedPolicies[0]?.autoRoute?.difficulty).toBe("complex");
+  });
 });

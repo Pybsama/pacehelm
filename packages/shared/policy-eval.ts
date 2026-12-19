@@ -11,6 +11,8 @@ import type {
   TurnExecutionPolicy,
 } from "./policy-schema.ts";
 
+export type TaskDifficultyProbs = Partial<Record<TaskDifficulty, number>>;
+
 export interface PolicyEvaluationInput {
   policy?: HarnessPolicyBundle;
   phase: LifecyclePhase;
@@ -19,6 +21,7 @@ export interface PolicyEvaluationInput {
   scope: "intra_thread" | "isolated_worker" | "fresh_turn";
   difficulty: TaskDifficulty;
   difficultyP: number;
+  difficultyProbs?: TaskDifficultyProbs;
   driverKind: string;
   instanceId?: string;
   currentModel: string;
@@ -192,11 +195,38 @@ export function modelVendor(id: string): string | null {
   return null;
 }
 
+const CANONICAL_VENDORS = new Set([
+  "openai",
+  "anthropic",
+  "google",
+  "xai",
+  "deepseek",
+  "qwen",
+  "zhipu",
+  "mistral",
+  "meta",
+  "moonshot",
+]);
+
+const DOT_NAMESPACE_PREFIX_RE =
+  /^(?:(?:us|eu|ap|global)\.)?(anthropic|openai|google|meta|mistral|amazon|cohere|deepseek|x-?ai|grok|qwen|zhipu|moonshot)\./i;
+
 function extractNamespaceProvider(normalizedId: string): string | null {
   const slashIdx = normalizedId.lastIndexOf("/");
-  if (slashIdx < 0) return null;
-  const lastSeg = normalizedId.slice(0, slashIdx).split("/").filter(Boolean).pop();
-  return normalizeProviderName(lastSeg);
+  const afterSlash = slashIdx >= 0 ? normalizedId.slice(slashIdx + 1) : normalizedId;
+  const dotMatch = DOT_NAMESPACE_PREFIX_RE.exec(afterSlash);
+  if (dotMatch?.[1]) {
+    return normalizeProviderName(dotMatch[1]);
+  }
+  if (slashIdx >= 0) {
+    const lastSeg = normalizedId.slice(0, slashIdx).split("/").filter(Boolean).pop();
+    return normalizeProviderName(lastSeg);
+  }
+  return null;
+}
+
+function hasConflictingCanonicalProvider(a: string | null, b: string | null): boolean {
+  return Boolean(a && b && a !== b && CANONICAL_VENDORS.has(a) && CANONICAL_VENDORS.has(b));
 }
 
 /** Returns true when two model IDs refer to the same canonical model across case, namespace, or `+priority`. */
@@ -211,6 +241,7 @@ export function isSameModelId(a: string, b: string): boolean {
   if (prefA && prefB && prefA !== prefB) return false;
   const va = modelVendor(a);
   const vb = modelVendor(b);
+  if (hasConflictingCanonicalProvider(prefA, vb) || hasConflictingCanonicalProvider(prefB, va)) return false;
   return !va || !vb || va === vb;
 }
 
@@ -220,23 +251,45 @@ export function findCatalogModel(
   modelId: string,
 ): HarnessCatalogModel | undefined {
   if (!catalogModels || catalogModels.length === 0) return undefined;
-  const exact = catalogModels.find((c) => c.id === modelId);
+  const trimmed = modelId.trim();
+  const norm = normalizeModelId(trimmed);
+  if (!trimmed || !norm) return undefined;
+  const exact = catalogModels.find((c) => c.id === modelId || c.id.trim() === trimmed);
   if (exact) return exact;
-  const norm = normalizeModelId(modelId);
-  if (!norm) return undefined;
+  const lower = trimmed.toLowerCase();
+  const exactCaseInsensitive = catalogModels.find((c) => c.id.trim().toLowerCase() === lower);
+  if (exactCaseInsensitive) return exactCaseInsensitive;
   const byNorm = catalogModels.find((c) => normalizeModelId(c.id) === norm);
   if (byNorm) return byNorm;
-  return catalogModels.find((c) => isSameModelId(c.id, modelId));
+  const reqNsProv = extractNamespaceProvider(norm);
+  const nsMatches = catalogModels.filter(
+    (c) =>
+      isSameModelId(c.id, trimmed) &&
+      !hasConflictingCanonicalProvider(reqNsProv, normalizeProviderName(c.provider)),
+  );
+  if (nsMatches.length === 0) return undefined;
+  if (reqNsProv) {
+    const providerMatch = nsMatches.find((c) => normalizeProviderName(c.provider) === reqNsProv);
+    if (providerMatch) return providerMatch;
+  }
+  return nsMatches[0];
 }
 
 /** Looks up a model profile in the policy bundle by exact normalized ID or bare model name. */
 export function findPolicyProfile(policy: HarnessPolicyBundle, modelId: string): ModelTierProfile | undefined {
   const norm = normalizeModelId(modelId);
+  if (!norm) return undefined;
   const exact = policy.models.find((m) => normalizeModelId(m.id) === norm);
   if (exact) return exact;
   const bare = stripModelNamespace(norm);
   if (bare !== norm) {
-    return policy.models.find((m) => normalizeModelId(m.id) === bare);
+    const reqNsProv = extractNamespaceProvider(norm);
+    return policy.models.find(
+      (m) =>
+        normalizeModelId(m.id) === bare &&
+        !hasConflictingCanonicalProvider(reqNsProv, normalizeProviderName(m.provider)) &&
+        !hasConflictingCanonicalProvider(reqNsProv, modelVendor(m.id)),
+    );
   }
   return undefined;
 }
@@ -404,13 +457,148 @@ function boostEffortOneStep(effort: HarnessEffortLevel): HarnessEffortLevel {
   return effort;
 }
 
-function resolveEffectiveDifficulty(
+const DIFFICULTY_KEYS: readonly TaskDifficulty[] = ["trivial", "standard", "complex", "deep_reasoning"];
+
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** Extracts finite non-negative task-difficulty class probabilities from a decider response map. */
+export function extractTaskDifficultyProbs(raw: unknown): TaskDifficultyProbs | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const out: TaskDifficultyProbs = {};
+  let count = 0;
+  for (const key of DIFFICULTY_KEYS) {
+    const val = record[key];
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+      out[key] = val;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function normalizeDifficultyDistribution(
+  probs: TaskDifficultyProbs | undefined,
+): Record<TaskDifficulty, number> | null {
+  if (!probs) return null;
+  const out: Record<TaskDifficulty, number> = {
+    trivial: 0,
+    standard: 0,
+    complex: 0,
+    deep_reasoning: 0,
+  };
+  let validKeys = 0;
+  let sum = 0;
+  for (const key of DIFFICULTY_KEYS) {
+    const val = probs[key];
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+      out[key] = val;
+      validKeys += 1;
+      sum += val;
+    }
+  }
+  if (validKeys < 2 || sum <= 0) return null;
+  if (sum > 1) {
+    for (const key of DIFFICULTY_KEYS) {
+      out[key] /= sum;
+    }
+  }
+  return out;
+}
+
+function thresholdForTier(
+  tier: TaskDifficulty,
+  fallbackMin: number,
+  tierMinConfidence?: Partial<Record<TaskDifficulty, number>>,
+): number {
+  const raw = tierMinConfidence?.[tier] ?? fallbackMin;
+  return clampUnit(raw);
+}
+
+function degradeDifficultyOneStep(difficulty: TaskDifficulty): TaskDifficulty {
+  if (difficulty === "deep_reasoning") return "complex";
+  return "standard";
+}
+
+function resolveCumulativeDifficulty(
+  difficulty: TaskDifficulty,
+  dist: Record<TaskDifficulty, number>,
+  minConfidence: number,
+  tierMinConfidence?: Partial<Record<TaskDifficulty, number>>,
+): TaskDifficulty {
+  const deepThresh = thresholdForTier("deep_reasoning", minConfidence, tierMinConfidence);
+  const complexThresh = thresholdForTier("complex", minConfidence, tierMinConfidence);
+  const trivialThresh = thresholdForTier("trivial", minConfidence, tierMinConfidence);
+  const deepCum = dist.deep_reasoning;
+  const complexCum = dist.complex + dist.deep_reasoning;
+
+  if (difficulty === "trivial") {
+    if (dist.trivial >= trivialThresh) return "trivial";
+    if (deepCum >= deepThresh) return "deep_reasoning";
+    if (complexCum >= complexThresh) return "complex";
+    return "standard";
+  }
+  if (difficulty === "deep_reasoning") {
+    if (deepCum >= deepThresh) return "deep_reasoning";
+    if (complexCum >= complexThresh) return "complex";
+    return "standard";
+  }
+  if (difficulty === "complex") {
+    return complexCum >= complexThresh ? "complex" : "standard";
+  }
+  if (deepCum >= deepThresh) return "deep_reasoning";
+  if (complexCum >= complexThresh) return "complex";
+  return "standard";
+}
+
+/**
+ * Resolves effective task difficulty using ordered cumulative probability fallback when a
+ * multi-class distribution is supplied, or single-step conservative fallback (including a
+ * confidence gate on `"trivial"`) when only top-class confidence is available.
+ */
+export function resolveEffectiveDifficulty(
   difficulty: TaskDifficulty,
   difficultyP: number,
   minConfidence: number,
+  difficultyProbs?: TaskDifficultyProbs,
+  tierMinConfidence?: Partial<Record<TaskDifficulty, number>>,
 ): TaskDifficulty {
-  if (difficulty === "trivial") return "trivial";
-  return difficultyP >= minConfidence ? difficulty : "standard";
+  const safeP = clampUnit(difficultyP);
+  const safeMin = clampUnit(minConfidence);
+  const dist = normalizeDifficultyDistribution(difficultyProbs);
+  if (dist !== null) {
+    return resolveCumulativeDifficulty(difficulty, dist, safeMin, tierMinConfidence);
+  }
+  return safeP >= thresholdForTier(difficulty, safeMin, tierMinConfidence)
+    ? difficulty
+    : degradeDifficultyOneStep(difficulty);
+}
+
+/** Resolves effective task difficulty against a policy bundle's per-tier and global confidence thresholds. */
+export function resolvePolicyEffectiveDifficulty(
+  policy: HarnessPolicyBundle,
+  difficulty: TaskDifficulty,
+  difficultyP: number,
+  difficultyProbs?: TaskDifficultyProbs,
+): TaskDifficulty {
+  const tierMinConfidence: Partial<Record<TaskDifficulty, number>> = {};
+  for (const rule of policy.difficultyRules) {
+    tierMinConfidence[rule.difficulty] = Math.max(rule.minConfidence, policy.thresholds.difficultyMinConfidence);
+  }
+  const activeRule =
+    policy.difficultyRules.find((r) => r.difficulty === difficulty) ??
+    policy.difficultyRules.find((r) => r.difficulty === "standard") ??
+    DEFAULT_HARNESS_POLICY.difficultyRules[1]!;
+  const minConfidence = Math.max(activeRule.minConfidence, policy.thresholds.difficultyMinConfidence);
+  return resolveEffectiveDifficulty(difficulty, difficultyP, minConfidence, difficultyProbs, tierMinConfidence);
+}
+
+function promoteCascadeDifficulty(base: TaskDifficulty): TaskDifficulty {
+  if (base === "trivial" || base === "standard") return "complex";
+  return "deep_reasoning";
 }
 
 function resolveTargetTier(
@@ -487,8 +675,12 @@ export function evaluateTurnExecutionPolicy(input: PolicyEvaluationInput): TurnE
     policy.difficultyRules.find((r) => r.difficulty === "standard") ??
     DEFAULT_HARNESS_POLICY.difficultyRules[1]!;
 
-  const minConfidence = Math.max(rule.minConfidence, policy.thresholds.difficultyMinConfidence);
-  const effectiveDifficulty = resolveEffectiveDifficulty(input.difficulty, input.difficultyP, minConfidence);
+  const effectiveDifficulty = resolvePolicyEffectiveDifficulty(
+    policy,
+    input.difficulty,
+    input.difficultyP,
+    input.difficultyProbs,
+  );
 
   const activeRule =
     policy.difficultyRules.find((r) => r.difficulty === effectiveDifficulty) ?? rule;
@@ -597,6 +789,7 @@ export interface CascadeEscalationPolicyInput {
   currentModel: string;
   difficulty?: TaskDifficulty;
   difficultyP?: number;
+  difficultyProbs?: TaskDifficultyProbs;
   pinnedEffort?: boolean;
   pinnedModel?: boolean;
   contextTokens?: number;
@@ -624,9 +817,13 @@ function resolveCascadeEffortOrVariant(params: {
   targetVariants?: readonly string[];
   pinnedEffort?: boolean;
   supportsModelVariants?: boolean;
+  wantedEffort?: HarnessEffortLevel;
 }): { effortOverride?: HarnessEffortLevel; variantOverride?: string } {
   if (params.pinnedEffort) return {};
-  const wanted: HarnessEffortLevel = "high";
+  const wanted: HarnessEffortLevel =
+    params.wantedEffort && EFFORT_ORDER.indexOf(params.wantedEffort) > EFFORT_ORDER.indexOf("high")
+      ? params.wantedEffort
+      : "high";
   const hasVariants = Boolean(params.targetVariants?.length);
   const hasEfforts = Boolean(params.targetEfforts?.length);
   if (hasVariants && (params.supportsModelVariants || !hasEfforts)) {
@@ -813,22 +1010,28 @@ export function selectCascadeEscalationPolicy(
     input.offeredVariants,
   );
   const guardrail = policy.engineGuardrails.find((g) => g.driverKind === input.driverKind);
+  const difficultyP =
+    typeof input.difficultyP === "number" && Number.isFinite(input.difficultyP)
+      ? Math.min(1, Math.max(0, input.difficultyP))
+      : 0.8;
+  const difficulty = input.difficulty
+    ? promoteCascadeDifficulty(
+        resolvePolicyEffectiveDifficulty(policy, input.difficulty, difficultyP, input.difficultyProbs),
+      )
+    : "complex";
+  const escalatedRule = policy.difficultyRules.find((r) => r.difficulty === difficulty);
   const { effortOverride, variantOverride } = resolveCascadeEffortOrVariant({
     guardrail,
     targetEfforts,
     targetVariants,
     pinnedEffort: input.pinnedEffort,
     supportsModelVariants: input.supportsModelVariants,
+    wantedEffort: escalatedRule?.isolatedEffort,
   });
 
   const rawInstanceId = input.instanceId?.trim();
   const safeInstanceId = rawInstanceId && rawInstanceId.length <= 128 ? rawInstanceId : undefined;
   const reason = `cascade:${fromTier}->${selected.tier}`;
-  const difficulty = input.difficulty ?? "complex";
-  const difficultyP =
-    typeof input.difficultyP === "number" && Number.isFinite(input.difficultyP)
-      ? Math.min(1, Math.max(0, input.difficultyP))
-      : 0.8;
 
   const turnPolicy = buildCascadeTurnPolicy({
     targetModel: selected.model,
