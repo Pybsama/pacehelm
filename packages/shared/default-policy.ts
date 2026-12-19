@@ -1,4 +1,4 @@
-import type { HarnessPolicyBundle } from "./policy-schema.ts";
+import { DEFAULT_CASCADE_POLICY, type HarnessPolicyBundle } from "./policy-schema.ts";
 
 /**
  * Default dual-axis PaceGate routing and verification policy across public AI provider tiers.
@@ -146,6 +146,10 @@ export const DEFAULT_HARNESS_POLICY: HarnessPolicyBundle = {
     fullSignoffMinConfidence: 0.55,
     softRetainMs: 1_800_000,
     verifierTimeoutMs: 45_000,
+    cascade: {
+      ...DEFAULT_CASCADE_POLICY,
+      eligibleSourceTiers: [...DEFAULT_CASCADE_POLICY.eligibleSourceTiers],
+    },
   },
 };
 

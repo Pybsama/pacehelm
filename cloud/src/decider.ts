@@ -446,6 +446,7 @@ export async function handleCapabilities(
         hotPolicyKv: Boolean(kv),
         telemetry: true,
         verificationTier: true,
+        statefulCascade: true,
       },
     },
     200,

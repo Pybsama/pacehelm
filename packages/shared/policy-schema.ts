@@ -3,6 +3,50 @@ import { z } from "zod";
 export const VERIFICATION_TIERS = ["none", "checkpoint", "full_signoff"] as const;
 export type VerificationTier = (typeof VERIFICATION_TIERS)[number];
 
+export const CASCADE_SOURCE_TIERS = ["fast", "balanced"] as const;
+export type CascadeSourceTier = (typeof CASCADE_SOURCE_TIERS)[number];
+
+export const CascadePolicySchema = z.object({
+  enabled: z.boolean().default(true),
+  maxCascadeHops: z.number().int().min(0).max(2).default(1),
+  eligibleSourceTiers: z.array(z.enum(CASCADE_SOURCE_TIERS)).default(["fast", "balanced"]),
+  targetTier: z.literal("flagship").default("flagship"),
+  maxHandoffBytes: z.number().int().min(2_048).max(24_576).default(12_288),
+  maxExcerptFiles: z.number().int().min(1).max(8).default(6),
+  allowOnCheckpoint: z.boolean().default(true),
+  allowOnFullSignoff: z.boolean().default(true),
+});
+export type CascadePolicy = z.infer<typeof CascadePolicySchema>;
+
+export const DEFAULT_CASCADE_POLICY: CascadePolicy = {
+  enabled: true,
+  maxCascadeHops: 1,
+  eligibleSourceTiers: ["fast", "balanced"],
+  targetTier: "flagship",
+  maxHandoffBytes: 12_288,
+  maxExcerptFiles: 6,
+  allowOnCheckpoint: true,
+  allowOnFullSignoff: true,
+};
+
+/**
+ * Resolves explicit runtime cascade defaults when `verification` or `verification.cascade`
+ * is omitted (such as legacy KV policy snapshots where optional outer fields skip inner Zod defaults).
+ */
+export function resolveCascadePolicy(verification?: VerificationPolicy): CascadePolicy {
+  const parsed = verification?.cascade ? CascadePolicySchema.safeParse(verification.cascade) : null;
+  if (!parsed?.success) {
+    return {
+      ...DEFAULT_CASCADE_POLICY,
+      eligibleSourceTiers: [...DEFAULT_CASCADE_POLICY.eligibleSourceTiers],
+    };
+  }
+  return {
+    ...parsed.data,
+    eligibleSourceTiers: [...parsed.data.eligibleSourceTiers],
+  };
+}
+
 export const VerificationPolicySchema = z.object({
   enabled: z.boolean().default(true),
   checkpointMaxAutoFixRounds: z.number().int().min(0).max(3).default(1),
@@ -10,6 +54,7 @@ export const VerificationPolicySchema = z.object({
   fullSignoffMinConfidence: z.number().min(0).max(1).default(0.55),
   softRetainMs: z.number().int().min(0).max(86_400_000).default(30 * 60_000),
   verifierTimeoutMs: z.number().int().min(5_000).max(120_000).default(45_000),
+  cascade: CascadePolicySchema.optional(),
 });
 export type VerificationPolicy = z.infer<typeof VerificationPolicySchema>;
 
@@ -163,5 +208,7 @@ export const HarnessTelemetryEventSchema = z.strictObject({
   instanceId: z.string().min(1).max(128).optional(),
   routeKey: z.string().min(1).max(256).optional(),
   decisionId: z.string().min(1).max(128).optional(),
+  cascadeHops: z.number().int().min(0).max(5).optional(),
+  cascadedFromTier: z.enum(MODEL_TIERS).optional(),
 });
 export type HarnessTelemetryEvent = z.infer<typeof HarnessTelemetryEventSchema>;

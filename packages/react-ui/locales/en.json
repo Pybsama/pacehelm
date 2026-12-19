@@ -126,5 +126,10 @@
   "localUsage.cooldownActive": "Cooling down · ~{time}",
   "localUsage.cooldownActiveUnknown": "Cooling down after rate limit",
   "localUsage.cooldownEstimated": "Estimated recovery from local 429 history",
-  "localUsage.externalLink": "Open provider usage page"
+  "localUsage.externalLink": "Open provider usage page",
+  "isolated.tier.fast": "Fast",
+  "isolated.tier.balanced": "Balanced",
+  "isolated.tier.flagship": "Flagship",
+  "isolated.cascadedBadge": "Escalated · {fromTier} → {toTier}",
+  "isolated.cascadedShort": "Escalated"
 }

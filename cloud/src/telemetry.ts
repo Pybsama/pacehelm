@@ -13,6 +13,9 @@ export interface TelemetryBucketSummary {
   overthinking: number;
   underthinking: number;
   totalDurationMs: number;
+  cascaded?: number;
+  cascadeSucceeded?: number;
+  cascadeAwaitingAcceptance?: number;
 }
 
 function isSuccessOutcome(outcome: HarnessTelemetryEvent["outcome"]): boolean {
@@ -25,6 +28,57 @@ function isReworkOutcome(outcome: HarnessTelemetryEvent["outcome"]): boolean {
 
 function isInfraFailureEvent(event: HarnessTelemetryEvent): boolean {
   return event.outcome === "failed" && event.failureKind === "infra";
+}
+
+function isTerminalCascadeSuccessEvent(event: HarnessTelemetryEvent): boolean {
+  if ((event.cascadeHops ?? 0) <= 0) return false;
+  return (
+    event.outcome === "completed" ||
+    event.outcome === "accepted" ||
+    (event.outcome === "verified_pass" && event.action !== "await_acceptance")
+  );
+}
+
+function isCascadeAwaitingAcceptanceEvent(event: HarnessTelemetryEvent): boolean {
+  return (
+    (event.cascadeHops ?? 0) > 0 &&
+    event.outcome === "verified_pass" &&
+    event.action === "await_acceptance"
+  );
+}
+
+function addCounter(existing: number | undefined, condition: boolean): number {
+  return (existing ?? 0) + (condition ? 1 : 0);
+}
+
+function mergeTelemetryBucket(
+  existing: Partial<TelemetryBucketSummary> | null,
+  event: HarnessTelemetryEvent,
+): TelemetryBucketSummary {
+  const next: TelemetryBucketSummary = {
+    total: (existing?.total ?? 0) + 1,
+    completed: addCounter(existing?.completed, isSuccessOutcome(event.outcome)),
+    passed: addCounter(existing?.passed, event.outcome === "verified_pass"),
+    accepted: addCounter(existing?.accepted, event.outcome === "accepted"),
+    rework: addCounter(existing?.rework, isReworkOutcome(event.outcome)),
+    stopped: addCounter(existing?.stopped, event.outcome === "stopped"),
+    abandoned: addCounter(existing?.abandoned, event.outcome === "abandoned"),
+    failed: addCounter(existing?.failed, event.outcome === "failed"),
+    infraFailed: addCounter(existing?.infraFailed, isInfraFailureEvent(event)),
+    overthinking: addCounter(existing?.overthinking, event.thinkingBalance === "overthinking"),
+    underthinking: addCounter(existing?.underthinking, event.thinkingBalance === "underthinking"),
+    totalDurationMs: (existing?.totalDurationMs ?? 0) + Math.round(event.durationMs ?? 0),
+  };
+  const cascaded = addCounter(existing?.cascaded, event.action === "cascade_escalate");
+  const cascadeSucceeded = addCounter(existing?.cascadeSucceeded, isTerminalCascadeSuccessEvent(event));
+  const cascadeAwaitingAcceptance = addCounter(
+    existing?.cascadeAwaitingAcceptance,
+    isCascadeAwaitingAcceptanceEvent(event),
+  );
+  if (cascaded > 0) next.cascaded = cascaded;
+  if (cascadeSucceeded > 0) next.cascadeSucceeded = cascadeSucceeded;
+  if (cascadeAwaitingAcceptance > 0) next.cascadeAwaitingAcceptance = cascadeAwaitingAcceptance;
+  return next;
 }
 
 /** Records anonymized outcome & OptimalThinkingBench counters in KV (zero user prompt data). */
@@ -40,8 +94,11 @@ export async function recordHarnessTelemetry(
       model: event.model,
       effort: event.effort ?? null,
       difficulty: event.difficulty ?? null,
+      action: event.action,
       outcome: event.outcome,
       failureKind: event.failureKind ?? null,
+      cascadeHops: event.cascadeHops ?? 0,
+      cascadedFromTier: event.cascadedFromTier ?? null,
       thinkingBalance: event.thinkingBalance ?? null,
       durationMs: event.durationMs ?? null,
       cacheHitRatio: event.cacheHitRatio ?? null,
@@ -53,20 +110,7 @@ export async function recordHarnessTelemetry(
   const key = `harness:telemetry:${day}:${event.driverKind}:${event.model}:${event.effort ?? "default"}`;
   try {
     const existing = (await kv.get(key, "json")) as Partial<TelemetryBucketSummary> | null;
-    const next: TelemetryBucketSummary = {
-      total: (existing?.total ?? 0) + 1,
-      completed: (existing?.completed ?? 0) + (isSuccessOutcome(event.outcome) ? 1 : 0),
-      passed: (existing?.passed ?? 0) + (event.outcome === "verified_pass" ? 1 : 0),
-      accepted: (existing?.accepted ?? 0) + (event.outcome === "accepted" ? 1 : 0),
-      rework: (existing?.rework ?? 0) + (isReworkOutcome(event.outcome) ? 1 : 0),
-      stopped: (existing?.stopped ?? 0) + (event.outcome === "stopped" ? 1 : 0),
-      abandoned: (existing?.abandoned ?? 0) + (event.outcome === "abandoned" ? 1 : 0),
-      failed: (existing?.failed ?? 0) + (event.outcome === "failed" ? 1 : 0),
-      infraFailed: (existing?.infraFailed ?? 0) + (isInfraFailureEvent(event) ? 1 : 0),
-      overthinking: (existing?.overthinking ?? 0) + (event.thinkingBalance === "overthinking" ? 1 : 0),
-      underthinking: (existing?.underthinking ?? 0) + (event.thinkingBalance === "underthinking" ? 1 : 0),
-      totalDurationMs: (existing?.totalDurationMs ?? 0) + Math.round(event.durationMs ?? 0),
-    };
+    const next = mergeTelemetryBucket(existing, event);
     await kv.put(key, JSON.stringify(next), { expirationTtl: 14 * 86_400 });
   } catch {
     // Non-fatal: telemetry writes must never block user interactions.

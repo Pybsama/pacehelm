@@ -48,6 +48,23 @@ function tierLabel(tier: IsolatedTaskCardState["verificationTier"]): string | nu
   return null;
 }
 
+function localizedModelTierLabel(tier: string | undefined): string | null {
+  if (tier === "fast") return tLifecycle("isolated.tier.fast");
+  if (tier === "balanced") return tLifecycle("isolated.tier.balanced");
+  if (tier === "flagship") return tLifecycle("isolated.tier.flagship");
+  return null;
+}
+
+function cascadeBadgeLabel(task: IsolatedTaskCardState): string | null {
+  if ((task.cascadeHops ?? 0) <= 0) return null;
+  const fromTier = localizedModelTierLabel(task.cascadedFromTier);
+  const toTier = localizedModelTierLabel(task.routeTier) ?? tLifecycle("isolated.tier.flagship");
+  if (fromTier && toTier) {
+    return tLifecycle("isolated.cascadedBadge", { fromTier, toTier });
+  }
+  return tLifecycle("isolated.cascadedShort");
+}
+
 function checkStatusIcon(status: VerificationCheckItem["status"]) {
   if (status === "pass") return <Check size={12} className="mt-0.5 shrink-0 text-emerald-500" />;
   if (status === "fail") return <XCircle size={12} className="mt-0.5 shrink-0 text-red-500" />;
@@ -204,6 +221,7 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
   const routeBadge =
     task.routeModel || task.routeEffort ? [task.routeModel, task.routeEffort].filter(Boolean).join(" · ") : null;
   const verifyTierBadge = tierLabel(report?.tier ?? task.verificationTier);
+  const cascadeBadge = cascadeBadgeLabel(task);
   const nonSkippedChecks = report?.checks.filter((c) => c.status !== "skipped") ?? [];
   const passedChecksCount = nonSkippedChecks.filter((c) => c.status === "pass").length;
 
@@ -302,6 +320,14 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
               className="rounded border border-hairline/40 bg-well px-1.5 py-0.5 text-[10px] font-normal text-ink-secondary"
             >
               {verifyTierBadge}
+            </span>
+          )}
+          {cascadeBadge && (
+            <span
+              data-testid="isolated-cascade-badge"
+              className="rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[10px] font-normal text-accent"
+            >
+              {cascadeBadge}
             </span>
           )}
           {routeBadge && (

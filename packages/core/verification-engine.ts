@@ -681,7 +681,32 @@ async function collectGitCommittedDiffsForRepo(
   }
 }
 
-interface WorkspaceDiffDetails {
+export async function readBoundedGitDiffStat(
+  cwd: string,
+  baseGitHead?: string,
+  relPaths?: readonly string[],
+): Promise<string | undefined> {
+  const gitBin = resolveGitExecutable();
+  if (!gitBin || !existsSync(path.join(path.resolve(cwd), ".git"))) return undefined;
+  const safeHead = baseGitHead && /^[0-9a-f]{7,64}$/i.test(baseGitHead) ? baseGitHead : "HEAD";
+  const pathSpecs = (relPaths ?? [])
+    .map((p) => p.trim())
+    .filter((p) => p && !p.startsWith("-") && !p.startsWith(".worktrees/") && !p.startsWith("node_modules/"))
+    .slice(0, 24);
+  const args = ["-C", path.resolve(cwd), "-c", "core.quotepath=false", "diff", "--stat", safeHead];
+  if (pathSpecs.length > 0) {
+    args.push("--", ...pathSpecs);
+  }
+  try {
+    const { stdout } = await execFileAsync(gitBin, args, { timeout: 1_500 });
+    const trimmed = stdout.trim();
+    return trimmed ? trimmed.slice(0, 1_200) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface WorkspaceDiffDetails {
   changedFiles: string[];
   afterFiles: WorkspaceSnapshot;
   nestedRepoRoots: string[];
@@ -738,7 +763,7 @@ async function diffNestedRepos(params: {
   return nestedRepoRoots;
 }
 
-async function diffWorkspaceBaselineDetailed(
+export async function diffWorkspaceBaselineDetailed(
   baseline: WorkspaceBaseline | undefined,
   cwd: string,
   options?: { maxFiles?: number; timeBudgetMs?: number },
@@ -859,11 +884,14 @@ export function readGroundedFileExcerpts(
   cwd: string,
   relPaths: readonly string[],
   maxTotalBytes = 18_000,
+  options?: { preserveOrder?: boolean },
 ): Array<{ path: string; excerpt: string }> {
-  const sorted = [...relPaths].sort((a, b) => excerptPriority(a) - excerptPriority(b) || a.localeCompare(b));
+  const orderedPaths = options?.preserveOrder
+    ? [...relPaths]
+    : [...relPaths].sort((a, b) => excerptPriority(a) - excerptPriority(b) || a.localeCompare(b));
   const out: Array<{ path: string; excerpt: string }> = [];
   let remaining = maxTotalBytes;
-  for (const rel of sorted) {
+  for (const rel of orderedPaths) {
     if (remaining <= 200) break;
     const ext = path.extname(rel).toLowerCase();
     if (!EXCERPT_EXTS.has(ext)) continue;

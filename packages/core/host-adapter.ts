@@ -56,6 +56,7 @@ export function createPaceGateHost<TPass extends symbol>(input: {
     getWorkspaceDir: adapter.getWorkspaceDir,
     isWorkerAlive: adapter.isWorkerAlive,
     runIndependentAudit: adapter.runIndependentAudit,
+    filterCascadeCandidates: adapter.filterCascadeCandidates,
     startFresh: adapter.startFresh,
     spawnEphemeralWorker: (w) =>
       adapter.spawnIsolatedWorker({

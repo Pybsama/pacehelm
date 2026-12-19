@@ -13,6 +13,9 @@ import type {
 
 export {
   AutoRouteDecisionSchema,
+  CASCADE_SOURCE_TIERS,
+  CascadePolicySchema,
+  DEFAULT_CASCADE_POLICY,
   DifficultyEffortRuleSchema,
   EFFORT_LEVELS,
   EXECUTION_KINDS,
@@ -28,9 +31,12 @@ export {
   TurnExecutionPolicySchema,
   VERIFICATION_TIERS,
   VerificationPolicySchema,
+  resolveCascadePolicy,
 } from "./policy-schema.ts";
 export type {
   AutoRouteDecision,
+  CascadePolicy,
+  CascadeSourceTier,
   DifficultyEffortRule,
   EngineGuardrail,
   ExecutionKind,
@@ -145,6 +151,7 @@ export interface SessionLifecycleDecision {
     | "resume_isolated"
     | "enter_verifying"
     | "verify_rework"
+    | "cascade_escalate"
     | "await_acceptance"
     | "accept_and_close"
     | "manual_verify"
@@ -192,6 +199,17 @@ export interface ClarifyingPlanAnchor {
   updatedAt: number;
 }
 
+export interface CascadeHopRecord {
+  hop: number;
+  fromModel: string;
+  fromTier: ModelTier;
+  toModel: string;
+  toTier: ModelTier;
+  reason: string;
+  failedChecks: number;
+  at: number;
+}
+
 export interface IsolatedTaskCardState {
   mainThreadId: string;
   workerThreadId: string;
@@ -211,6 +229,12 @@ export interface IsolatedTaskCardState {
   routeModel?: string;
   routeEffort?: string;
   routeTier?: string;
+  routeInstanceId?: string;
+  cascadeHops?: number;
+  cascadedFromModel?: string;
+  cascadedFromTier?: ModelTier;
+  cascadeReason?: string;
+  cascadeHistory?: ReadonlyArray<CascadeHopRecord>;
   taskDifficulty?: TaskDifficulty;
   updatedAt: number;
 }
@@ -245,6 +269,8 @@ export interface SessionLifecycleMetrics {
   isolatedSuccessCount: number;
   isolatedResumedCount: number;
   isolatedTotalCount: number;
+  isolatedCascadeCount?: number;
+  isolatedCascadeSuccessCount?: number;
   verifyCheckpointPassCount?: number;
   verifyFullSignoffPassCount?: number;
   verifyAutoReworkCount?: number;
@@ -260,6 +286,8 @@ export const EMPTY_LIFECYCLE_METRICS: SessionLifecycleMetrics = {
   isolatedSuccessCount: 0,
   isolatedResumedCount: 0,
   isolatedTotalCount: 0,
+  isolatedCascadeCount: 0,
+  isolatedCascadeSuccessCount: 0,
   verifyCheckpointPassCount: 0,
   verifyFullSignoffPassCount: 0,
   verifyAutoReworkCount: 0,
@@ -363,6 +391,13 @@ export interface HarnessHostAdapter {
     prompt: string;
     timeoutMs: number;
   }): Promise<{ text: string; provider: string; model?: string } | null>;
+  filterCascadeCandidates?(input: {
+    botId: string;
+    threadId: string;
+    instanceId?: string;
+    currentModel: string;
+    candidates: readonly HarnessCatalogModel[];
+  }): readonly HarnessCatalogModel[] | Promise<readonly HarnessCatalogModel[]>;
   startFresh(botId: string, threadId: string): { id: string } | null;
   spawnIsolatedWorker(input: {
     botId: string;

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type {
   FeatureEvalContextMode,
   FeatureEvalTargetKind,
+  HarnessCatalogModel,
   HarnessPolicyBundle,
   HarnessThreadRuntimeContext,
   RetryReadOnlyReplyErrorStatus,
@@ -88,6 +89,13 @@ export interface SessionLifecycleHostDeps {
     prompt: string;
     timeoutMs: number;
   }) => Promise<{ text: string; provider: string; model?: string } | null>;
+  filterCascadeCandidates?: (input: {
+    botId: string;
+    threadId: string;
+    instanceId?: string;
+    currentModel: string;
+    candidates: readonly HarnessCatalogModel[];
+  }) => readonly HarnessCatalogModel[] | Promise<readonly HarnessCatalogModel[]>;
   startFresh: (botId: string, threadId: string) => { id: string } | null;
   spawnEphemeralWorker: (input: {
     botId: string;
@@ -746,6 +754,8 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
     getWorkspaceDir: deps.getWorkspaceDir,
     isWorkerAlive: deps.isWorkerAlive,
     runIndependentAudit: deps.runIndependentAudit,
+    filterCascadeCandidates: deps.filterCascadeCandidates,
+    forbiddenEvalIdPrefixes: deps.forbiddenEvalIdPrefixes,
     startFresh: deps.startFresh,
     spawnEphemeralWorker: deps.spawnEphemeralWorker,
     sendToWorker: deps.sendToWorker,

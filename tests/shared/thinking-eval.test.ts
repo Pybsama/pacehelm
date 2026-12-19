@@ -268,4 +268,41 @@ describe("OptimalThinkingBench evaluator", () => {
       }),
     ).toBe("optimal");
   });
+
+  it("tracks cascadeCount and cascadeSuccessRate separately without altering AUC_OAC, Score_ut, or F1_otb", () => {
+    const baseSamples: ThinkingEvalSample[] = [
+      { id: "o1", bucket: "overthinking_check", completion: 1, outputTokens: 250 },
+      { id: "u1", bucket: "underthinking_check", completion: 0.9, outputTokens: 1_500 },
+      { id: "u2", bucket: "underthinking_check", completion: 0.7, outputTokens: 1_800 },
+    ];
+    const baseSummary = evaluateOptimalThinking(baseSamples);
+    expect(baseSummary.cascadeCount).toBe(0);
+    expect(baseSummary.cascadeSuccessRate).toBeNull();
+
+    const withCascadeSamples: ThinkingEvalSample[] = [
+      { id: "o1", bucket: "overthinking_check", completion: 1, outputTokens: 250 },
+      {
+        id: "u1",
+        bucket: "underthinking_check",
+        completion: 0.9,
+        outputTokens: 1_500,
+        cascadeHops: 1,
+        cascadeSucceeded: true,
+      },
+      {
+        id: "u2",
+        bucket: "underthinking_check",
+        completion: 0.7,
+        outputTokens: 1_800,
+        cascadeHops: 1,
+        cascadeSucceeded: false,
+      },
+    ];
+    const cascadeSummary = evaluateOptimalThinking(withCascadeSamples);
+    expect(cascadeSummary.aucOac).toBe(baseSummary.aucOac);
+    expect(cascadeSummary.scoreUt).toBe(baseSummary.scoreUt);
+    expect(cascadeSummary.f1Otb).toBe(baseSummary.f1Otb);
+    expect(cascadeSummary.cascadeCount).toBe(2);
+    expect(cascadeSummary.cascadeSuccessRate).toBe(0.5);
+  });
 });

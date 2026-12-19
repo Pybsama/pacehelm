@@ -254,8 +254,11 @@ function buildI18nSnapshot(options: {
   };
   const isolatedTask = {
     brief: "Verify i18n",
+    cascadeHops: 1,
+    cascadedFromTier: "balanced" as const,
     mainThreadId: threadId,
     recentSteps: ["File app.tsx"],
+    routeTier: "flagship",
     status: "awaiting_acceptance" as const,
     updatedAt: 2,
     verificationReport,
@@ -301,7 +304,7 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
     };
 
     const enKeys = Object.keys(diskPacks.en);
-    expect(enKeys).toHaveLength(128);
+    expect(enKeys).toHaveLength(133);
 
     for (const locale of SUPPORTED_LIFECYCLE_LOCALES) {
       const pack = diskPacks[locale];
@@ -422,6 +425,7 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
       // Legacy "zh" -> zh-Hans
       expectSelectorsContain(host.container, [
         ['[data-testid="clarifying-badge"]', "只读规划中"],
+        ['[data-testid="isolated-cascade-badge"]', "已升级接力 · 均衡 → 旗舰"],
         ["[data-harness-toggle]", "智能编排"],
         ['[data-testid="group-managed-routing-control"]', "部门智能编排"],
         ['[data-testid="local-usage-summary-row"]', "本机已记录调用量"],
@@ -440,6 +444,7 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
         ['[data-testid="clarifying-skip-btn"]', "略過澄清，直接執行"],
         ['[data-testid="clarifying-route-pill"]', "自動 · gpt-4.1 · low"],
         ['[data-testid="isolated-task-card"]', "待簽收 · 獨立驗收通過"],
+        ['[data-testid="isolated-cascade-badge"]', "已升級接力 · 均衡 → 旗艦"],
         ['[data-testid="isolated-checks-count"]', "2/2 項核對通過"],
         ['[data-testid="isolated-verify-tier-pill"]', "L2 全鏈路"],
         ['[data-testid="isolated-accept-btn"]', "確認驗收並關閉"],

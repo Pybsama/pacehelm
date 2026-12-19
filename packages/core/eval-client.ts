@@ -12,6 +12,7 @@ import {
   ROUTE_SELECTION_SOURCES,
   buildExecutionTraceSummary,
   sanitizeTraceId,
+  stripForbiddenPrefixTokens,
   type ExecutionTraceSummary,
 } from "../shared/execution-trace.ts";
 import type { BriefExchange } from "./readonly-policy.ts";
@@ -27,6 +28,71 @@ const MINIMAL_META_SCALAR_FIELDS = [
   "targetKind",
 ] as const;
 const MINIMAL_META_TRACE_FIELDS = ["messageId", "decisionId"] as const;
+
+const FORBIDDEN_EVAL_CONTEXT_KEYS = new Set(["handoffBrief", "fileExcerpts", "diffStatSummary"]);
+
+function stripForbiddenEvalContextKeys(
+  value: unknown,
+  seen = new WeakSet<object>(),
+  depth = 0,
+): unknown {
+  if (!value || typeof value !== "object" || depth > 20 || seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => stripForbiddenEvalContextKeys(item, seen, depth + 1));
+  }
+  const next: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_EVAL_CONTEXT_KEYS.has(key)) continue;
+    next[key] = stripForbiddenEvalContextKeys(entry, seen, depth + 1);
+  }
+  return next;
+}
+
+function normalizeEvalMetaText(value: string | undefined): string {
+  return sanitizeTextForEval(value ?? "").trim() || "unknown";
+}
+
+function buildLifecycleCascadeMeta(
+  isolatedTask: ThreadLifecycleSnapshot["isolatedTask"],
+  forbiddenIdPrefixes?: readonly string[],
+): Record<string, unknown> {
+  if (!isolatedTask || typeof isolatedTask.cascadeHops !== "number" || isolatedTask.cascadeHops <= 0) {
+    return {};
+  }
+  const safeCascadeReason = isolatedTask.cascadeReason
+    ? sanitizeTextForEval(stripForbiddenPrefixTokens(isolatedTask.cascadeReason, forbiddenIdPrefixes))
+        .trim()
+        .slice(0, 160)
+    : undefined;
+  return {
+    cascadeHops: isolatedTask.cascadeHops,
+    ...(isolatedTask.cascadedFromTier ? { cascadedFromTier: isolatedTask.cascadedFromTier } : {}),
+    ...(safeCascadeReason ? { cascadeReason: safeCascadeReason } : {}),
+  };
+}
+
+function attachFullRedactedEvalContext(
+  base: Record<string, unknown>,
+  snapshot: ThreadLifecycleSnapshot,
+  recentExchanges: readonly BriefExchange[],
+): void {
+  base.exchanges = recentExchanges.slice(-6).map((ex) => ({
+    role: ex.role,
+    text: sanitizeTextForEval(ex.text.slice(0, 600)),
+  }));
+  const isolatedTask = snapshot.isolatedTask;
+  if (!isolatedTask) return;
+  base.executionBrief = sanitizeTextForEval(isolatedTask.brief.slice(0, 1_500));
+  base.isolatedBlocker = isolatedTask.blockerSummary
+    ? sanitizeTextForEval(isolatedTask.blockerSummary)
+    : null;
+  base.isolatedSummary = isolatedTask.summary
+    ? sanitizeTextForEval(isolatedTask.summary)
+    : null;
+}
 
 function stripTrailingSlashes(url: string): string {
   let end = url.length;
@@ -298,7 +364,9 @@ export class FeatureEvalClient {
     }
 
     const { contextMode, capturedContext, ...rest } = parsed.data;
-    const redactedContext = redactSensitivePayload(capturedContext) as Record<string, unknown>;
+    const redactedContext = stripForbiddenEvalContextKeys(
+      redactSensitivePayload(capturedContext),
+    ) as Record<string, unknown>;
     if (contextMode === "metadata_only") {
       delete redactedContext.exchanges;
       delete redactedContext.recentExchanges;
@@ -377,13 +445,16 @@ export function collectSessionLifecycleContext(input: {
     input.forbiddenIdPrefixes,
   );
 
+  const isolatedTask = input.snapshot.isolatedTask;
+  const cascadeMeta = buildLifecycleCascadeMeta(isolatedTask, input.forbiddenIdPrefixes);
+
   const base: Record<string, unknown> = {
     meta: {
-      appVersion: sanitizeTextForEval(input.appVersion ?? "").trim() || "unknown",
-      releaseVersion: sanitizeTextForEval(input.releaseVersion).trim() || "unknown",
-      driverKind: sanitizeTextForEval(input.driverKind).trim() || "unknown",
-      model: sanitizeTextForEval(input.model).trim() || "unknown",
-      place: sanitizeTextForEval(input.place).trim() || "unknown",
+      appVersion: normalizeEvalMetaText(input.appVersion),
+      releaseVersion: normalizeEvalMetaText(input.releaseVersion),
+      driverKind: normalizeEvalMetaText(input.driverKind),
+      model: normalizeEvalMetaText(input.model),
+      place: normalizeEvalMetaText(input.place),
       targetKind: input.targetKind,
       ...(safeMessageId ? { messageId: safeMessageId } : {}),
       ...(safeDecisionId ? { decisionId: safeDecisionId } : {}),
@@ -393,8 +464,9 @@ export function collectSessionLifecycleContext(input: {
       phase: input.snapshot.phase,
       clarifyingRounds: input.snapshot.clarifyingRounds,
       turnsSinceFreshOrCompact: input.snapshot.turnsSinceFreshOrCompact,
-      isolatedStatus: input.snapshot.isolatedTask?.status ?? null,
+      isolatedStatus: isolatedTask?.status ?? null,
       autoFreshUndone: input.snapshot.autoFresh?.undone ?? null,
+      ...cascadeMeta,
     },
     decision: decisionRecord,
     contextStats: {
@@ -407,19 +479,7 @@ export function collectSessionLifecycleContext(input: {
   };
 
   if (input.contextMode === "full_redacted") {
-    base.exchanges = input.recentExchanges.slice(-6).map((ex) => ({
-      role: ex.role,
-      text: sanitizeTextForEval(ex.text.slice(0, 600)),
-    }));
-    if (input.snapshot.isolatedTask) {
-      base.executionBrief = sanitizeTextForEval(input.snapshot.isolatedTask.brief.slice(0, 1_500));
-      base.isolatedBlocker = input.snapshot.isolatedTask.blockerSummary
-        ? sanitizeTextForEval(input.snapshot.isolatedTask.blockerSummary)
-        : null;
-      base.isolatedSummary = input.snapshot.isolatedTask.summary
-        ? sanitizeTextForEval(input.snapshot.isolatedTask.summary)
-        : null;
-    }
+    attachFullRedactedEvalContext(base, input.snapshot, input.recentExchanges);
   }
 
   return redactSensitivePayload(base);

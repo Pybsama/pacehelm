@@ -1,3 +1,4 @@
+export * from "./cascade-handoff.ts";
 export * from "./eval-client.ts";
 export * from "./host-adapter.ts";
 export * from "./judge-client.ts";

@@ -81,12 +81,18 @@ describe("pacegate-cloud Worker", () => {
     expect(caps.status).toBe(200);
     const cJson = (await caps.json()) as {
       available: boolean;
-      features: { taskDifficultySignal: boolean; hotPolicyKv: boolean; verificationTier?: boolean };
+      features: {
+        taskDifficultySignal: boolean;
+        hotPolicyKv: boolean;
+        verificationTier?: boolean;
+        statefulCascade?: boolean;
+      };
     };
     expect(cJson.available).toBe(true);
     expect(cJson.features.taskDifficultySignal).toBe(true);
     expect(cJson.features.hotPolicyKv).toBe(true);
     expect(cJson.features.verificationTier).toBe(true);
+    expect(cJson.features.statefulCascade).toBe(true);
   });
 
   it("evaluates /v1/harness/decide with KV policy override and records OptimalThinkingBench telemetry", async () => {
@@ -597,5 +603,98 @@ describe("pacegate-cloud Worker", () => {
       env,
     );
     expect(unknownFieldRes.status).toBe(400);
+  });
+
+  it("tracks Stage 3 cascade source/target buckets strictly without double-counting L2 await_acceptance", async () => {
+    const kv = mockKvStore(POLICIES_NONE);
+    const worker = createPaceGateCloudWorker();
+    const env = { HARNESS_POLICY_KV: kv } as unknown as Env;
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    try {
+      const send = async (payload: Record<string, unknown>) => {
+        const res = await worker.fetch(
+          new Request("https://internal/v1/harness/telemetry", {
+            method: "POST",
+            headers: { "x-harness-user-id": "usr_cascade", "content-type": "application/json" },
+            body: JSON.stringify({
+              schemaVersion: 1,
+              at: 1796709600001,
+              policyVersion: "pacegate-default-v1",
+              driverKind: "codex",
+              effort: "high",
+              durationMs: 1_000,
+              ...payload,
+            }),
+          }),
+          env,
+        );
+        expect(res.status).toBe(202);
+      };
+
+      // Source balanced model fails quality and cascades once.
+      await send({
+        model: "gpt-4.1",
+        phase: "verifying",
+        action: "cascade_escalate",
+        outcome: "verified_rework",
+        failureKind: "quality",
+        cascadeHops: 1,
+        cascadedFromTier: "balanced",
+      });
+
+      // Target flagship model enters await_acceptance (MUST count cascadeAwaitingAcceptance, NOT cascadeSucceeded).
+      await send({
+        model: "gpt-5",
+        phase: "verifying",
+        action: "await_acceptance",
+        outcome: "verified_pass",
+        cascadeHops: 1,
+        cascadedFromTier: "balanced",
+      });
+      // User accepts -> terminal cascadeSucceeded increments once.
+      await send({
+        model: "gpt-5",
+        phase: "awaiting_acceptance",
+        action: "accept_and_close",
+        outcome: "accepted",
+        cascadeHops: 1,
+        cascadedFromTier: "balanced",
+      });
+      // Checkpoint verified_pass is terminal -> increments cascadeSucceeded.
+      await send({
+        model: "gpt-5",
+        phase: "verifying",
+        action: "spawn_isolated",
+        outcome: "verified_pass",
+        cascadeHops: 1,
+        cascadedFromTier: "fast",
+      });
+
+      const sourceBucket = await kv.get("harness:telemetry:2026-12-08:codex:gpt-4.1:high", "json");
+      expect(sourceBucket).toMatchObject({ total: 1, rework: 1, cascaded: 1 });
+      expect(sourceBucket).not.toHaveProperty("cascadeSucceeded");
+
+      const targetBucket = await kv.get("harness:telemetry:2026-12-08:codex:gpt-5:high", "json");
+      expect(targetBucket).toMatchObject({
+        total: 3,
+        completed: 3,
+        passed: 2,
+        accepted: 1,
+        cascadeSucceeded: 2,
+        cascadeAwaitingAcceptance: 1,
+      });
+
+      const telemetryLogs = logSpy.mock.calls.filter((args) => args[0] === "[pacegate-telemetry]");
+      expect(telemetryLogs).toHaveLength(4);
+      const firstLog = JSON.parse(String(telemetryLogs[0]?.[1])) as Record<string, unknown>;
+      expect(firstLog).toMatchObject({
+        action: "cascade_escalate",
+        cascadeHops: 1,
+        cascadedFromTier: "balanced",
+      });
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });

@@ -170,7 +170,7 @@ function tokenHasForbiddenPrefix(lowerToken: string, prefixes: readonly string[]
 }
 
 /** Removes tokens starting with reserved or secret-like prefixes in linear time. */
-function stripForbiddenPrefixTokens(text: string, prefixes?: readonly string[]): string {
+export function stripForbiddenPrefixTokens(text: string, prefixes?: readonly string[]): string {
   if (!text) return text;
   const activePrefixes = normalizeTokenStripPrefixes(prefixes);
   const chunks: string[] = [];

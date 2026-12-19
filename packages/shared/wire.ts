@@ -59,6 +59,7 @@ export const HarnessCapabilitiesResponseSchema = z.strictObject({
     hotPolicyKv: z.boolean(),
     telemetry: z.boolean(),
     verificationTier: z.boolean().optional(),
+    statefulCascade: z.boolean().optional(),
   }),
 });
 export type HarnessCapabilitiesResponse = z.infer<typeof HarnessCapabilitiesResponseSchema>;

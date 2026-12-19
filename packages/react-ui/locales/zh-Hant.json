@@ -126,5 +126,10 @@
   "localUsage.cooldownActive": "限流冷卻中 · 約 {time} 後恢復",
   "localUsage.cooldownActiveUnknown": "觸發限流冷卻中",
   "localUsage.cooldownEstimated": "依本機 429 記錄推估恢復時間",
-  "localUsage.externalLink": "前往網頁端檢視用量"
+  "localUsage.externalLink": "前往網頁端檢視用量",
+  "isolated.tier.fast": "快速",
+  "isolated.tier.balanced": "均衡",
+  "isolated.tier.flagship": "旗艦",
+  "isolated.cascadedBadge": "已升級接力 · {fromTier} → {toTier}",
+  "isolated.cascadedShort": "已升級接力"
 }

@@ -18,6 +18,10 @@ export interface ThinkingEvalSample {
   falseClarifyOrIsolate?: boolean;
   /** Number of automatic verification or user-requested rework cycles. */
   reworkCount?: number;
+  /** Number of stateful cascade escalations performed for this sample, if any. */
+  cascadeHops?: number;
+  /** Whether the sample ultimately succeeded after a stateful cascade escalation. */
+  cascadeSucceeded?: boolean;
 }
 
 export interface BudgetOacPoint {
@@ -43,6 +47,8 @@ export interface ThinkingEvalSummary {
   costDeltaPct: number | null;
   overthinkingFlaggedIds: string[];
   underthinkingFlaggedIds: string[];
+  cascadeCount: number;
+  cascadeSuccessRate: number | null;
 }
 
 function clamp01(value: number): number {
@@ -153,6 +159,13 @@ export function evaluateOptimalThinking(
     .filter((s) => clamp01(s.completion) < utFailThreshold || (s.reworkCount ?? 0) >= 2)
     .map((s) => s.id);
 
+  const cascadeSamples = samples.filter((s) => typeof s.cascadeHops === "number" && s.cascadeHops > 0);
+  const cascadeCount = cascadeSamples.length;
+  const cascadeSuccessRate =
+    cascadeCount > 0
+      ? round4(cascadeSamples.filter((s) => s.cascadeSucceeded === true).length / cascadeCount)
+      : null;
+
   return {
     sampleCount: samples.length,
     overthinkingCount: overSamples.length,
@@ -166,6 +179,8 @@ export function evaluateOptimalThinking(
     costDeltaPct,
     overthinkingFlaggedIds,
     underthinkingFlaggedIds,
+    cascadeCount,
+    cascadeSuccessRate,
   };
 }
 
