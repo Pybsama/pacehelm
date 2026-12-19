@@ -380,6 +380,7 @@ export function buildVerificationAuditPrompt(input: {
   userRequirements: readonly string[];
   acceptanceCriteria: readonly string[];
   changedFiles: readonly string[];
+  deletedFiles?: readonly string[];
   fileExcerpts: ReadonlyArray<{ path: string; excerpt: string }>;
   l1Checks: readonly VerificationCheckItem[];
   workerReplyText: string;
@@ -389,6 +390,7 @@ export function buildVerificationAuditPrompt(input: {
     userRequirements: input.userRequirements.slice(-6).map((r) => cleanExchangeText(r, 240)),
     acceptanceCriteria: input.acceptanceCriteria.slice(0, 8).map((c) => cleanExchangeText(c, 180)),
     changedFiles: input.changedFiles.slice(0, 20),
+    ...(input.deletedFiles?.length ? { deletedFiles: input.deletedFiles.slice(0, 20) } : {}),
     l1Checks: input.l1Checks,
     workerSummary: cleanExchangeText(input.workerReplyText, 1_400),
     fileExcerpts: input.fileExcerpts.slice(0, 8),

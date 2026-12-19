@@ -238,6 +238,7 @@ type RetryCatchStatus = RetryReadOnlyReplyErrorStatus | 500;
 interface RouteQueryCtx {
   res: ServerResponse;
   url: URL;
+  auth: unknown;
   json: ExtensionRouteArgs["json"];
 }
 
@@ -427,15 +428,34 @@ function resolveEffectiveLifecycleEnabled(
 function handleStateRoute(
   deps: SessionLifecycleHostDeps,
   store: SessionLifecycleStore,
-  engine: SessionLifecycleEngine,
   ctx: RouteQueryCtx,
 ): boolean {
-  const threadId = ctx.url.searchParams.get("threadId")?.trim() || undefined;
-  const botId = ctx.url.searchParams.get("botId")?.trim() || (threadId ? deps.botIdForMainThread(threadId) : undefined);
-  let snapshot: ThreadLifecycleSnapshot | undefined;
-  if (threadId) {
-    snapshot = botId ? engine.reconcileDeadWorker(botId, threadId) : store.getThread(threadId);
+  if (ctx.auth === null || ctx.auth === undefined) {
+    return ctx.json(ctx.res, 403, { error: "Forbidden." });
   }
+  const threadId = ctx.url.searchParams.get("threadId")?.trim() || undefined;
+  const queryBotId = ctx.url.searchParams.get("botId")?.trim() || undefined;
+  const threadBotId = threadId ? deps.botIdForMainThread(threadId) : undefined;
+  if (queryBotId && threadBotId && queryBotId !== threadBotId) {
+    return ctx.json(ctx.res, 400, { error: "Mismatched botId." });
+  }
+  if (threadId) {
+    if (threadBotId) {
+      if (!deps.mayChat(ctx.auth, threadBotId)) {
+        return ctx.json(ctx.res, 403, { error: "Forbidden." });
+      }
+    } else if (!deps.isOwnerOrAdmin(ctx.auth) || (queryBotId && !deps.mayChat(ctx.auth, queryBotId))) {
+      return ctx.json(ctx.res, 403, { error: "Forbidden." });
+    }
+  } else if (queryBotId) {
+    if (!deps.mayChat(ctx.auth, queryBotId)) {
+      return ctx.json(ctx.res, 403, { error: "Forbidden." });
+    }
+  } else if (!deps.isOwnerOrAdmin(ctx.auth)) {
+    return ctx.json(ctx.res, 403, { error: "Forbidden." });
+  }
+  const botId = threadBotId ?? queryBotId;
+  const snapshot: ThreadLifecycleSnapshot | undefined = threadId ? store.getThread(threadId) : undefined;
   const effective = botId ? resolveEffectiveBotState(deps, store, botId, threadId) : null;
   return ctx.json(ctx.res, 200, {
     toggles: store.getToggles(),
@@ -787,6 +807,7 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
       void judge.refreshCapabilities().catch(() => {});
       void evalClient.getAssignments().catch(() => {});
       sweepTimer = setInterval(() => {
+        engine.reconcileAllDeadWorkers(deps.botIdForMainThread);
         engine.sweepStaleWorkers(deps.botIdForMainThread);
       }, 30 * 60_000);
       sweepTimer.unref?.();
@@ -797,6 +818,7 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
         clearInterval(sweepTimer);
         sweepTimer = null;
       }
+      store.flushSync();
     },
 
     async beforeUserTurn(input: {
@@ -850,12 +872,15 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
       }
       if (method === "GET") {
         if (path === "/api/ext/session-lifecycle/state") {
-          return handleStateRoute(deps, store, engine, { res, url, json });
+          return handleStateRoute(deps, store, { res, url, auth, json });
         }
         if (path === SESSION_LIFECYCLE_LOCAL_USAGE_PATH) {
           return handleLocalUsageRoute(deps, { res, url, auth, json });
         }
         if (path === "/api/ext/feature-eval/assignments") {
+          if (auth === null || auth === undefined) {
+            return json(res, 403, { error: "Forbidden." });
+          }
           const force = url.searchParams.get("refresh") === "1";
           return json(res, 200, { assignments: await evalClient.getAssignments(force) });
         }

@@ -29,7 +29,9 @@ function statusLabel(task: IsolatedTaskCardState): string {
         ? tLifecycle("isolated.verifyingFull")
         : tLifecycle("isolated.verifyingCheckpoint");
     case "awaiting_acceptance":
-      return tLifecycle("isolated.awaitingAcceptance");
+      return task.verificationReport?.verdict === "degraded"
+        ? tLifecycle("isolated.awaitingAcceptanceDegraded")
+        : tLifecycle("isolated.awaitingAcceptance");
     case "awaiting_fix":
       return tLifecycle("isolated.awaitingFix");
     case "completed":
@@ -93,7 +95,10 @@ function localizedReportSummary(report: NonNullable<IsolatedTaskCardState["verif
   if (report.auditorProvider === "deterministic" && report.verdict === "pass" && report.tier === "checkpoint") {
     return tLifecycle("isolated.summary.checkpointPass");
   }
-  if (report.auditorProvider === "deterministic_fallback" && report.verdict === "pass") {
+  if (
+    report.auditorProvider === "deterministic_fallback" &&
+    (report.verdict === "pass" || report.verdict === "degraded")
+  ) {
     return tLifecycle("isolated.summary.fallbackPass");
   }
   return report.summary;
@@ -215,6 +220,7 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
   const isAwaitingAcceptance = task.status === "awaiting_acceptance";
   const isRetained = task.status === "awaiting_fix" || task.status === "stopped";
   const report = task.verificationReport;
+  const isDegradedAudit = isAwaitingAcceptance && report?.verdict === "degraded";
   const autoExpandForReport = isAwaitingAcceptance || (task.status === "awaiting_fix" && report?.verdict === "fail");
   const expanded = userExpanded ?? autoExpandForReport;
 
@@ -273,6 +279,7 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
     <div
       data-testid="isolated-task-card"
       data-status={task.status}
+      data-verdict={report?.verdict}
       className="mb-1.5 rounded-xl border border-hairline/50 bg-panel px-3 py-2 text-[12px] text-ink-secondary"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -288,7 +295,11 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
           {isRunning || isVerifying ? (
             <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
           ) : isAwaitingAcceptance ? (
-            <ShieldCheck size={13} className="shrink-0 text-emerald-500" />
+            isDegradedAudit ? (
+              <AlertTriangle size={13} className="shrink-0 text-amber-500" />
+            ) : (
+              <ShieldCheck size={13} className="shrink-0 text-emerald-500" />
+            )
           ) : task.status === "completed" ? (
             <CheckCircle2 size={13} className="shrink-0 text-accent" />
           ) : (
@@ -418,8 +429,11 @@ export function IsolatedTaskCard({ botId, threadId }: { botId: string; threadId:
       </div>
 
       {isAwaitingAcceptance && (
-        <p data-testid="isolated-acceptance-hint" className="mt-1 break-words text-[11px] text-emerald-500">
-          {tLifecycle("isolated.acceptanceHint")}
+        <p
+          data-testid="isolated-acceptance-hint"
+          className={`mt-1 break-words text-[11px] ${isDegradedAudit ? "text-amber-500" : "text-emerald-500"}`}
+        >
+          {isDegradedAudit ? tLifecycle("isolated.degradedAcceptanceHint") : tLifecycle("isolated.acceptanceHint")}
         </p>
       )}
 

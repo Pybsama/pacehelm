@@ -11,8 +11,23 @@
   },
   "vars": {
     "WORKERS_AI_BASE_URL": "https://api.cloudflare.com/client/v4",
-    "WORKERS_AI_DECIDER_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast"
+    "WORKERS_AI_DECIDER_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
+    "HARNESS_STATE_BACKEND": "do"
   },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HARNESS_STATE_DO",
+        "class_name": "PaceGateStateDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PaceGateStateDO"]
+    }
+  ],
   "kv_namespaces": [
     {
       "binding": "HARNESS_POLICY_KV",

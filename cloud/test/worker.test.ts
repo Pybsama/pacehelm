@@ -1,9 +1,36 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
-import { createPaceGateCloudWorker } from "../src/index.ts";
+import { createPaceGateCloudWorker, PaceGateStateDO } from "../src/index.ts";
+import { signPaceGateGatewayHeaders } from "../src/worker.ts";
 import { resetDeciderRateLimitsForTests } from "../src/decider.ts";
 import { resetPolicyCacheForTests } from "../src/policy.ts";
-import { POLICIES_NONE, mockKvStore } from "./helpers.ts";
+import { POLICIES_NONE, mockKvStore, mockStateDoNamespace } from "./helpers.ts";
+
+const TEST_HMAC_SECRET = "test-hmac-secret-32-bytes-minimum!";
+const FIXED_NOW_MS = 1_796_709_600_000;
+
+async function signedHeaders(
+  method: string,
+  pathname: string,
+  userId: string,
+  plan: "free" | "pro" | "pro_plus" = "pro",
+  extra?: Record<string, string>,
+  nowMs = FIXED_NOW_MS,
+) {
+  const sigHeaders = await signPaceGateGatewayHeaders({
+    secret: TEST_HMAC_SECRET,
+    method,
+    pathname,
+    userId,
+    plan,
+    nowMs,
+  });
+  return { ...sigHeaders, ...extra };
+}
+
+function withAuthEnv(env: Record<string, unknown>): Env {
+  return { HARNESS_HMAC_SECRET: TEST_HMAC_SECRET, ...env } as unknown as Env;
+}
 
 async function postDecide(
   worker: ReturnType<typeof createPaceGateCloudWorker>,
@@ -14,7 +41,9 @@ async function postDecide(
   const res = await worker.fetch(
     new Request("https://internal/v1/harness/decide", {
       method: "POST",
-      headers: { "x-harness-user-id": "usr_dyn", "x-harness-plan": "pro", "content-type": "application/json" },
+      headers: await signedHeaders("POST", "/v1/harness/decide", "usr_dyn", "pro", {
+        "content-type": "application/json",
+      }),
       body: JSON.stringify({
         seam: "sessionLifecycle",
         phase,
@@ -48,8 +77,8 @@ describe("pacegate-cloud Worker", () => {
   });
 
   it("serves /healthz and /v1/harness/capabilities without leaking private keys", async () => {
-    const worker = createPaceGateCloudWorker();
-    const env = {
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
           answers: {
@@ -61,7 +90,7 @@ describe("pacegate-cloud Worker", () => {
         })),
       },
       HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
-    } as unknown as Env;
+    });
 
     const health = await worker.fetch(new Request("https://internal/healthz"), env);
     expect(health.status).toBe(200);
@@ -74,7 +103,7 @@ describe("pacegate-cloud Worker", () => {
 
     const caps = await worker.fetch(
       new Request("https://internal/v1/harness/capabilities", {
-        headers: { "x-harness-user-id": "usr_1", "x-harness-plan": "pro" },
+        headers: await signedHeaders("GET", "/v1/harness/capabilities", "usr_1", "pro"),
       }),
       env,
     );
@@ -84,6 +113,7 @@ describe("pacegate-cloud Worker", () => {
       features: {
         taskDifficultySignal: boolean;
         hotPolicyKv: boolean;
+        durableStateDo?: boolean;
         verificationTier?: boolean;
         statefulCascade?: boolean;
       };
@@ -91,6 +121,7 @@ describe("pacegate-cloud Worker", () => {
     expect(cJson.available).toBe(true);
     expect(cJson.features.taskDifficultySignal).toBe(true);
     expect(cJson.features.hotPolicyKv).toBe(true);
+    expect(cJson.features.durableStateDo).toBe(false);
     expect(cJson.features.verificationTier).toBe(true);
     expect(cJson.features.statefulCascade).toBe(true);
   });
@@ -140,17 +171,15 @@ describe("pacegate-cloud Worker", () => {
       },
     }));
 
-    const worker = createPaceGateCloudWorker();
-    const env = { AI: { run: aiRun }, HARNESS_POLICY_KV: kv } as unknown as Env;
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({ AI: { run: aiRun }, HARNESS_POLICY_KV: kv });
 
     const res = await worker.fetch(
       new Request("https://internal/v1/harness/decide", {
         method: "POST",
-        headers: {
-          "x-harness-user-id": "usr_pro",
-          "x-harness-plan": "pro",
+        headers: await signedHeaders("POST", "/v1/harness/decide", "usr_pro", "pro", {
           "content-type": "application/json",
-        },
+        }),
         body: JSON.stringify({
           seam: "sessionLifecycle",
           phase: "direct",
@@ -193,7 +222,9 @@ describe("pacegate-cloud Worker", () => {
     const tel = await worker.fetch(
       new Request("https://internal/v1/harness/telemetry", {
         method: "POST",
-        headers: { "x-harness-user-id": "usr_pro", "content-type": "application/json" },
+        headers: await signedHeaders("POST", "/v1/harness/telemetry", "usr_pro", "free", {
+          "content-type": "application/json",
+        }),
         body: JSON.stringify({
           schemaVersion: 1,
           at: 1796709600001,
@@ -237,22 +268,20 @@ describe("pacegate-cloud Worker", () => {
         { status: 200, headers: { "content-type": "application/json" } },
       ),
     );
-    const worker = createPaceGateCloudWorker({ upstreamFetch });
-    const env = {
+    const worker = createPaceGateCloudWorker({ upstreamFetch, now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
       AI: { run: vi.fn(async () => { throw new Error("binding unavailable in dev"); }) },
       WORKERS_AI_API_TOKEN: "tok-rest",
       CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
       WORKERS_AI_DECIDER_MODEL: "@cf/meta/llama-3.1-8b-instruct-fast",
-    } as unknown as Env;
+    });
 
     const res = await worker.fetch(
       new Request("https://internal/v1/harness/decide", {
         method: "POST",
-        headers: {
-          "x-harness-user-id": "usr_2",
-          "x-harness-plan": "free",
+        headers: await signedHeaders("POST", "/v1/harness/decide", "usr_2", "free", {
           "content-type": "application/json",
-        },
+        }),
         body: JSON.stringify({
           seam: "sessionLifecycle",
           phase: "direct",
@@ -273,8 +302,8 @@ describe("pacegate-cloud Worker", () => {
   });
 
   it("respects state.hasExistingProject during clarifying phase in /v1/harness/decide", async () => {
-    const worker = createPaceGateCloudWorker();
-    const env = {
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
           answers: {
@@ -286,17 +315,15 @@ describe("pacegate-cloud Worker", () => {
         })),
       },
       HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
-    } as unknown as Env;
+    });
 
     const send = async (hasExistingProject: boolean) => {
       const res = await worker.fetch(
         new Request("https://internal/v1/harness/decide", {
           method: "POST",
-          headers: {
-            "x-harness-user-id": "usr_existing",
-            "x-harness-plan": "pro",
+          headers: await signedHeaders("POST", "/v1/harness/decide", "usr_existing", "pro", {
             "content-type": "application/json",
-          },
+          }),
           body: JSON.stringify({
             seam: "sessionLifecycle",
             phase: "clarifying",
@@ -333,14 +360,16 @@ describe("pacegate-cloud Worker", () => {
 
   it("counts verified_pass and accepted telemetry as completed while tracking passed, accepted, and rework", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker();
-    const env = { HARNESS_POLICY_KV: kv } as unknown as Env;
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
 
     const sendTelemetry = async (outcome: string, durationMs = 1500) => {
       const res = await worker.fetch(
         new Request("https://internal/v1/harness/telemetry", {
           method: "POST",
-          headers: { "x-harness-user-id": "usr_tel", "content-type": "application/json" },
+          headers: await signedHeaders("POST", "/v1/harness/telemetry", "usr_tel", "free", {
+            "content-type": "application/json",
+          }),
           body: JSON.stringify({
             schemaVersion: 1,
             at: 1796709600001,
@@ -385,8 +414,8 @@ describe("pacegate-cloud Worker", () => {
 
   it("forces intra_thread for interactive_or_coordination and boosts research_or_audit in /v1/harness/decide", async () => {
     let nextKind: "interactive_or_coordination" | "research_or_audit" = "interactive_or_coordination";
-    const worker = createPaceGateCloudWorker();
-    const env = {
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
           answers: {
@@ -399,13 +428,15 @@ describe("pacegate-cloud Worker", () => {
         })),
       },
       HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
-    } as unknown as Env;
+    });
 
     const callDecide = async () => {
       const res = await worker.fetch(
         new Request("https://internal/v1/harness/decide", {
           method: "POST",
-          headers: { "x-harness-user-id": "usr_kind", "x-harness-plan": "pro", "content-type": "application/json" },
+          headers: await signedHeaders("POST", "/v1/harness/decide", "usr_kind", "pro", {
+            "content-type": "application/json",
+          }),
           body: JSON.stringify({
             seam: "sessionLifecycle",
             phase: "direct",
@@ -459,8 +490,8 @@ describe("pacegate-cloud Worker", () => {
         ],
       }),
     });
-    const worker = createPaceGateCloudWorker();
-    const env = {
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
           answers: {
@@ -472,9 +503,8 @@ describe("pacegate-cloud Worker", () => {
         })),
       },
       HARNESS_POLICY_KV: kv,
-    } as unknown as Env;
+    });
 
-    // 1. Unknown new OpenAI model receives effortOverride via runtime offeredEffortLevels + tierHint.
     const unknownEffort = await postDecide(worker, env, {
       driverKind: "codex",
       model: "gpt-5.4",
@@ -486,7 +516,6 @@ describe("pacegate-cloud Worker", () => {
     expect(unknownEffort.recommendedPolicy?.effortOverride).toBe("high");
     expect(unknownEffort.recommendedPolicy?.autoRoute?.targetTier).toBe("flagship");
 
-    // 2. Unknown variant model receives variantOverride via runtime offeredVariants + supportsModelVariants.
     const unknownVariant = await postDecide(worker, env, {
       driverKind: "geminiAgent",
       model: "gemini-3-pro",
@@ -496,7 +525,6 @@ describe("pacegate-cloud Worker", () => {
     });
     expect(unknownVariant.recommendedPolicy?.variantOverride).toBe("high");
 
-    // 3. Case-insensitive + namespaced + +priority fallback hits policy.models when runtime omits capabilities.
     const normalizedHit = await postDecide(worker, env, {
       driverKind: "codex",
       model: "openai/GPT-4.1+priority",
@@ -508,14 +536,16 @@ describe("pacegate-cloud Worker", () => {
 
   it("tracks infraFailed separately from quality/legacy failures without counting infra failures as underthinking", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker();
-    const env = { HARNESS_POLICY_KV: kv } as unknown as Env;
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
 
     const sendTelemetry = async (payload: Record<string, unknown>) => {
       const res = await worker.fetch(
         new Request("https://internal/v1/harness/telemetry", {
           method: "POST",
-          headers: { "x-harness-user-id": "usr_infra", "content-type": "application/json" },
+          headers: await signedHeaders("POST", "/v1/harness/telemetry", "usr_infra", "free", {
+            "content-type": "application/json",
+          }),
           body: JSON.stringify({
             schemaVersion: 1,
             at: 1796709600001,
@@ -558,13 +588,15 @@ describe("pacegate-cloud Worker", () => {
 
   it("accepts Stage 0 telemetry fields and rejects unknown strict fields in /v1/harness/telemetry", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker();
-    const env = { HARNESS_POLICY_KV: kv } as unknown as Env;
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
 
     const validRes = await worker.fetch(
       new Request("https://internal/v1/harness/telemetry", {
         method: "POST",
-        headers: { "x-harness-user-id": "usr_stage0", "content-type": "application/json" },
+        headers: await signedHeaders("POST", "/v1/harness/telemetry", "usr_stage0", "free", {
+          "content-type": "application/json",
+        }),
         body: JSON.stringify({
           schemaVersion: 1,
           at: 1796709600001,
@@ -587,7 +619,9 @@ describe("pacegate-cloud Worker", () => {
     const unknownFieldRes = await worker.fetch(
       new Request("https://internal/v1/harness/telemetry", {
         method: "POST",
-        headers: { "x-harness-user-id": "usr_stage0", "content-type": "application/json" },
+        headers: await signedHeaders("POST", "/v1/harness/telemetry", "usr_stage0", "free", {
+          "content-type": "application/json",
+        }),
         body: JSON.stringify({
           schemaVersion: 1,
           at: 1796709600001,
@@ -607,8 +641,8 @@ describe("pacegate-cloud Worker", () => {
 
   it("tracks Stage 3 cascade source/target buckets strictly without double-counting L2 await_acceptance", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker();
-    const env = { HARNESS_POLICY_KV: kv } as unknown as Env;
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     try {
@@ -616,7 +650,9 @@ describe("pacegate-cloud Worker", () => {
         const res = await worker.fetch(
           new Request("https://internal/v1/harness/telemetry", {
             method: "POST",
-            headers: { "x-harness-user-id": "usr_cascade", "content-type": "application/json" },
+            headers: await signedHeaders("POST", "/v1/harness/telemetry", "usr_cascade", "free", {
+              "content-type": "application/json",
+            }),
             body: JSON.stringify({
               schemaVersion: 1,
               at: 1796709600001,
@@ -632,7 +668,6 @@ describe("pacegate-cloud Worker", () => {
         expect(res.status).toBe(202);
       };
 
-      // Source balanced model fails quality and cascades once.
       await send({
         model: "gpt-4.1",
         phase: "verifying",
@@ -643,7 +678,6 @@ describe("pacegate-cloud Worker", () => {
         cascadedFromTier: "balanced",
       });
 
-      // Target flagship model enters await_acceptance (MUST count cascadeAwaitingAcceptance, NOT cascadeSucceeded).
       await send({
         model: "gpt-5",
         phase: "verifying",
@@ -652,7 +686,6 @@ describe("pacegate-cloud Worker", () => {
         cascadeHops: 1,
         cascadedFromTier: "balanced",
       });
-      // User accepts -> terminal cascadeSucceeded increments once.
       await send({
         model: "gpt-5",
         phase: "awaiting_acceptance",
@@ -661,7 +694,6 @@ describe("pacegate-cloud Worker", () => {
         cascadeHops: 1,
         cascadedFromTier: "balanced",
       });
-      // Checkpoint verified_pass is terminal -> increments cascadeSucceeded.
       await send({
         model: "gpt-5",
         phase: "verifying",
@@ -696,5 +728,270 @@ describe("pacegate-cloud Worker", () => {
     } finally {
       logSpy.mockRestore();
     }
+  });
+
+  it("enforces fail-closed auth, Bearer tokens, HMAC-SHA256 validation, opt-in kill-switch, and dual seam headers (D12)", async () => {
+    const worker = createPaceGateCloudWorker({
+      enableLegacySystemOne: true,
+      legacySeamHeader: "x-legacy-seam",
+      now: () => FIXED_NOW_MS,
+    });
+    const aiEnv = {
+      AI: { run: vi.fn(async () => ({ answers: { topicShift: { noul: 0.2 } } })) },
+      HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
+    };
+
+    const bareNoSecret = await worker.fetch(
+      new Request("https://internal/v1/harness/capabilities", {
+        headers: { "x-harness-user-id": "usr_spoof", "x-harness-plan": "pro_plus" },
+      }),
+      aiEnv as unknown as Env,
+    );
+    expect(bareNoSecret.status).toBe(401);
+
+    const bareWithSecret = await worker.fetch(
+      new Request("https://internal/v1/harness/capabilities", {
+        headers: { "x-harness-user-id": "usr_spoof", "x-harness-plan": "pro_plus" },
+      }),
+      withAuthEnv(aiEnv),
+    );
+    expect(bareWithSecret.status).toBe(401);
+
+    const bearerEnv = {
+      ...aiEnv,
+      PACEGATE_API_KEY: "tok-primary",
+      PACEGATE_API_TOKENS: "tok-rotated-1, tok-rotated-2",
+    } as unknown as Env;
+    const validBearer = await worker.fetch(
+      new Request("https://internal/v1/harness/capabilities", {
+        headers: {
+          authorization: "Bearer tok-rotated-2",
+          "x-harness-user-id": "spoof",
+          "x-harness-plan": "pro_plus",
+        },
+      }),
+      bearerEnv,
+    );
+    expect(validBearer.status).toBe(200);
+    const invalidBearer = await worker.fetch(
+      new Request("https://internal/v1/harness/capabilities", {
+        headers: { authorization: "Bearer wrong-token" },
+      }),
+      bearerEnv,
+    );
+    expect(invalidBearer.status).toBe(401);
+
+    const authEnv = withAuthEnv(aiEnv);
+    const good = await signedHeaders("GET", "/v1/harness/capabilities", "usr_ok", "pro");
+    expect(
+      (await worker.fetch(new Request("https://internal/v1/harness/capabilities", { headers: good }), authEnv)).status,
+    ).toBe(200);
+    expect(
+      (
+        await worker.fetch(
+          new Request("https://internal/v1/harness/capabilities", {
+            headers: { ...good, "x-harness-user-id": "usr_evil" },
+          }),
+          authEnv,
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await worker.fetch(
+          new Request("https://internal/v1/harness/capabilities", {
+            headers: { ...good, "x-harness-plan": "pro_plus" },
+          }),
+          authEnv,
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (await worker.fetch(new Request("https://internal/v1/harness/policy", { headers: good }), authEnv)).status,
+    ).toBe(401);
+    const expired = await signedHeaders(
+      "GET",
+      "/v1/harness/capabilities",
+      "usr_ok",
+      "pro",
+      undefined,
+      FIXED_NOW_MS - 301_000,
+    );
+    expect(
+      (await worker.fetch(new Request("https://internal/v1/harness/capabilities", { headers: expired }), authEnv))
+        .status,
+    ).toBe(401);
+    const future = await signedHeaders(
+      "GET",
+      "/v1/harness/capabilities",
+      "usr_ok",
+      "pro",
+      undefined,
+      FIXED_NOW_MS + 301_000,
+    );
+    expect(
+      (await worker.fetch(new Request("https://internal/v1/harness/capabilities", { headers: future }), authEnv))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await worker.fetch(
+          new Request("https://internal/v1/harness/capabilities", {
+            headers: { ...good, "x-pacegate-sig": "NOT_HEX" },
+          }),
+          authEnv,
+        )
+      ).status,
+    ).toBe(401);
+
+    const optInWorker = createPaceGateCloudWorker({
+      trustServiceBindingHeaders: true,
+      enableLegacySystemOne: true,
+      legacySeamHeader: "x-legacy-seam",
+      now: () => FIXED_NOW_MS,
+    });
+    expect(
+      (
+        await optInWorker.fetch(
+          new Request("https://internal/v1/harness/capabilities", {
+            headers: { "x-harness-user-id": "usr_sb", "x-harness-plan": "pro" },
+          }),
+          authEnv,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await optInWorker.fetch(
+          new Request("https://internal/v1/harness/capabilities", {
+            headers: { "x-harness-user-id": "usr_sb", "x-pacegate-sig": "0".repeat(64), "x-pacegate-ts": "1" },
+          }),
+          authEnv,
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await optInWorker.fetch(
+          new Request("https://internal/v1/harness/capabilities", {
+            headers: { "x-harness-user-id": "usr_sb", "x-harness-plan": "pro" },
+          }),
+          withAuthEnv({ ...aiEnv, HARNESS_TRUST_SERVICE_BINDING_HEADERS: "0" }),
+        )
+      ).status,
+    ).toBe(401);
+
+    const seamCases: Array<Record<string, string>> = [
+      { "x-pacegate-seam": "sessionLifecycle" },
+      { "x-legacy-seam": "sessionLifecycle" },
+    ];
+    for (const seamHeaders of seamCases) {
+      const res = await optInWorker.fetch(
+        new Request("https://internal/v1/systemone", {
+          method: "POST",
+          headers: {
+            "x-harness-user-id": "usr_seam",
+            "content-type": "application/json",
+            ...seamHeaders,
+          },
+          body: JSON.stringify({
+            state: { ok: true },
+            questions: { topicShift: { type: "noul", instructions: "shifted?" } },
+          }),
+        }),
+        authEnv,
+      );
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("aggregates telemetry & enforces daily rate limits atomically via PaceGateStateDO with KV kill-switch fallback (D9)", async () => {
+    expect(PaceGateStateDO).toBeTypeOf("function");
+    const stateDo = mockStateDoNamespace();
+    const kv = mockKvStore(POLICIES_NONE);
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
+      AI: { run: vi.fn(async () => ({ answers: { intentClarity: { choice: "clear_small" }, topicShift: { noul: 0.1 } } })) },
+      HARNESS_POLICY_KV: kv,
+      HARNESS_STATE_DO: stateDo.namespace,
+    });
+
+    const caps = await worker.fetch(
+      new Request("https://internal/v1/harness/capabilities", {
+        headers: await signedHeaders("GET", "/v1/harness/capabilities", "usr_do", "free"),
+      }),
+      env,
+    );
+    expect(((await caps.json()) as { features: { durableStateDo: boolean } }).features.durableStateDo).toBe(true);
+
+    const telHeaders = await signedHeaders("POST", "/v1/harness/telemetry", "usr_do", "free", {
+      "content-type": "application/json",
+    });
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        worker.fetch(
+          new Request("https://internal/v1/harness/telemetry", {
+            method: "POST",
+            headers: telHeaders,
+            body: JSON.stringify({
+              schemaVersion: 1,
+              at: 1796709600001 + idx,
+              policyVersion: "pacegate-default-v1",
+              driverKind: "codex",
+              model: "gpt-4.1",
+              effort: "medium",
+              phase: "direct",
+              action: "passthrough",
+              outcome: "completed",
+              durationMs: 100,
+            }),
+          }),
+          env,
+        ),
+      ),
+    );
+    expect(responses.every((r) => r.status === 202)).toBe(true);
+    expect(kv.putCalls).toHaveLength(0);
+    const bucket = await stateDo.getTelemetryBucket("2026-12-08", "harness:telemetry:2026-12-08:codex:gpt-4.1:medium");
+    expect(bucket).toMatchObject({ total: 10, completed: 10, totalDurationMs: 1_000 });
+
+    const kvEnv = withAuthEnv({
+      ...env,
+      HARNESS_STATE_BACKEND: "kv",
+    } as Record<string, unknown>);
+    const kvTel = await worker.fetch(
+      new Request("https://internal/v1/harness/telemetry", {
+        method: "POST",
+        headers: telHeaders,
+        body: JSON.stringify({
+          schemaVersion: 1,
+          at: 1796709600001,
+          policyVersion: "pacegate-default-v1",
+          driverKind: "codex",
+          model: "gpt-4.1",
+          effort: "medium",
+          phase: "direct",
+          action: "passthrough",
+          outcome: "completed",
+          durationMs: 50,
+        }),
+      }),
+      kvEnv,
+    );
+    expect(kvTel.status).toBe(202);
+    expect(kv.putCalls).toHaveLength(1);
+
+    const doStub = stateDo.namespace.get(stateDo.namespace.idFromName("ratelimit:2026-12-08:usr_cap"));
+    const consume = async () =>
+      (await (
+        await doStub.fetch("https://pacegate-state-do/rate-limit/consume", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ rateKey: "decider:day:2026-12-08:usr_cap", limit: 2, nowMs: FIXED_NOW_MS }),
+        })
+      ).json()) as { allowed: boolean; count: number };
+    expect(await consume()).toEqual({ allowed: true, count: 1, limit: 2 });
+    expect(await consume()).toEqual({ allowed: true, count: 2, limit: 2 });
+    expect(await consume()).toEqual({ allowed: false, count: 2, limit: 2 });
   });
 });

@@ -200,6 +200,7 @@ describe("Stage 2 control plane: bot overrides, clearOverride, local-usage & eva
 
     const lc = createSessionLifecycle(
       createBaseLifecycleDeps(tempDirs.makeTempDir(), {
+        botIdForMainThread: () => "bot-dept",
         getManagedRoutingConfig: (botId) => {
           const toggles = lc.store.getToggles();
           const groupConfig = groupManaged === undefined ? undefined : { managed: groupManaged, strategy: "quality" as const };

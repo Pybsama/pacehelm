@@ -1,5 +1,17 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +21,7 @@ import {
   redactSensitiveText,
   type ExecutionKind,
   type VerificationCheckItem,
+  type VerificationDegradedReason,
   type VerificationReport,
   type VerificationTier,
 } from "../shared/contracts.ts";
@@ -20,10 +33,17 @@ const execFileAsync = promisify(execFile);
 
 export type WorkspaceSnapshot = Map<string, { size: number; mtimeMs: number }>;
 
+export interface GitDirtyEntry {
+  status: string;
+  size: number;
+  mtimeMs: number;
+  deleted?: boolean;
+}
+
 export interface GitRepoBaseline {
   relRoot: string;
   gitHead?: string;
-  gitDirty?: Map<string, { status: string; size: number; mtimeMs: number }>;
+  gitDirty?: Map<string, GitDirtyEntry>;
 }
 
 export interface WorkspaceBaseline {
@@ -31,7 +51,7 @@ export interface WorkspaceBaseline {
   truncated?: boolean;
   truncateReason?: string;
   gitHead?: string;
-  gitDirty?: Map<string, { status: string; size: number; mtimeMs: number }>;
+  gitDirty?: Map<string, GitDirtyEntry>;
   nestedRepos?: GitRepoBaseline[];
 }
 
@@ -100,26 +120,63 @@ const DEFAULT_SYNC_SNAPSHOT_BUDGET_MS = 250;
 const DEFAULT_ASYNC_SNAPSHOT_BUDGET_MS = 600;
 const MAX_NESTED_REPOS = 24;
 const NESTED_REPO_MAX_DEPTH = 2;
-const GIT_CANDIDATE_PATHS =
-  process.platform === "win32"
-    ? [
-        "C:\\Program Files\\Git\\cmd\\git.exe",
-        "C:\\Program Files\\Git\\bin\\git.exe",
-        "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
-      ]
-    : ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git", "/bin/git"];
+const POSIX_GIT_CANDIDATE_PATHS = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git", "/bin/git"];
+const WIN32_GIT_CANDIDATE_PATHS = [
+  "C:\\Program Files\\Git\\cmd\\git.exe",
+  "C:\\Program Files\\Git\\bin\\git.exe",
+  "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
+];
 
 let cachedGitExecutable: string | null | undefined;
 
-function resolveGitExecutable(): string | null {
-  if (cachedGitExecutable !== undefined) return cachedGitExecutable;
-  for (const candidate of GIT_CANDIDATE_PATHS) {
-    if (existsSync(candidate)) {
-      cachedGitExecutable = candidate;
+function isExecutableFile(candidate: string, platform: NodeJS.Platform): boolean {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    if (platform !== "win32") {
+      accessSync(candidate, fsConstants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Resolves the git executable by scanning `PATH` first, then falling back to standard install locations. */
+export function resolveGitExecutable(options?: {
+  envPath?: string;
+  platform?: NodeJS.Platform;
+  bypassCache?: boolean;
+}): string | null {
+  const useCache =
+    !options?.bypassCache && options?.envPath === undefined && options?.platform === undefined;
+  if (useCache && cachedGitExecutable !== undefined) return cachedGitExecutable;
+
+  const platform = options?.platform ?? process.platform;
+  const envPath = options?.envPath ?? process.env.PATH ?? "";
+  const binNames = platform === "win32" ? ["git.exe", "git.cmd", "git"] : ["git"];
+  const pathSep = platform === "win32" ? ";" : path.delimiter;
+
+  for (const rawDir of envPath.split(pathSep)) {
+    const dir = rawDir.trim();
+    if (!dir) continue;
+    for (const binName of binNames) {
+      const candidate = path.join(dir, binName);
+      if (isExecutableFile(candidate, platform)) {
+        if (useCache) cachedGitExecutable = candidate;
+        return candidate;
+      }
+    }
+  }
+
+  const fallbacks = platform === "win32" ? WIN32_GIT_CANDIDATE_PATHS : POSIX_GIT_CANDIDATE_PATHS;
+  for (const candidate of fallbacks) {
+    if (isExecutableFile(candidate, platform)) {
+      if (useCache) cachedGitExecutable = candidate;
       return candidate;
     }
   }
-  cachedGitExecutable = null;
+
+  if (useCache) cachedGitExecutable = null;
   return null;
 }
 
@@ -149,12 +206,52 @@ function toPosix(p: string): string {
   return p.split(path.sep).join("/");
 }
 
+function safeRealpath(target: string): string | null {
+  try {
+    return realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+function isWithinRealRoot(realPath: string, realRoot: string): boolean {
+  return realPath === realRoot || realPath.startsWith(`${realRoot}${path.sep}`);
+}
+
 function resolveUnderWorkspace(cwd: string, relOrAbs: string): { abs: string; rel: string } | null {
   const root = path.resolve(cwd);
   const abs = path.isAbsolute(relOrAbs) ? path.resolve(relOrAbs) : path.resolve(root, relOrAbs);
   if (abs !== root && !abs.startsWith(`${root}${path.sep}`)) return null;
   const rel = toPosix(path.relative(root, abs));
   if (!rel || rel === "." || rel.startsWith("..")) return null;
+
+  const realRoot = safeRealpath(root) ?? root;
+  let existsLexically = false;
+  try {
+    lstatSync(abs);
+    existsLexically = true;
+  } catch {
+    existsLexically = false;
+  }
+  if (existsLexically) {
+    const realTarget = safeRealpath(abs);
+    if (!realTarget || !isWithinRealRoot(realTarget, realRoot)) return null;
+    return { abs, rel };
+  }
+
+  let parent = path.dirname(abs);
+  while (parent !== root && parent.startsWith(`${root}${path.sep}`)) {
+    try {
+      lstatSync(parent);
+      break;
+    } catch {
+      const next = path.dirname(parent);
+      if (next === parent) break;
+      parent = next;
+    }
+  }
+  const realParent = safeRealpath(parent);
+  if (!realParent || !isWithinRealRoot(realParent, realRoot)) return null;
   return { abs, rel };
 }
 
@@ -449,7 +546,7 @@ function readGitDirtySync(
   gitBin: string,
   repoCwd: string,
   relRoot = "",
-): Map<string, { status: string; size: number; mtimeMs: number }> | undefined {
+): Map<string, GitDirtyEntry> | undefined {
   try {
     const statusOut = execFileSync(
       gitBin,
@@ -460,12 +557,21 @@ function readGitDirtySync(
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
-    const gitDirty = new Map<string, { status: string; size: number; mtimeMs: number }>();
+    const gitDirty = new Map<string, GitDirtyEntry>();
     for (const entry of parseGitPorcelain(statusOut)) {
       const resolved = resolveUnderWorkspace(repoCwd, entry.path);
       if (!resolved) continue;
       const meta = statRegularFile(resolved.abs);
-      if (meta) gitDirty.set(prefixRepoRel(relRoot, resolved.rel), { status: entry.status, ...meta });
+      if (meta) {
+        gitDirty.set(prefixRepoRel(relRoot, resolved.rel), { status: entry.status, ...meta });
+      } else if (entry.status.includes("D")) {
+        gitDirty.set(prefixRepoRel(relRoot, resolved.rel), {
+          status: entry.status,
+          size: -1,
+          mtimeMs: -1,
+          deleted: true,
+        });
+      }
     }
     return gitDirty;
   } catch {
@@ -477,19 +583,28 @@ async function readGitDirtyAsync(
   gitBin: string,
   repoCwd: string,
   relRoot = "",
-): Promise<Map<string, { status: string; size: number; mtimeMs: number }> | undefined> {
+): Promise<Map<string, GitDirtyEntry> | undefined> {
   try {
     const { stdout } = await execFileAsync(
       gitBin,
       ["-C", repoCwd, "-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
       { timeout: 1_500 },
     );
-    const gitDirty = new Map<string, { status: string; size: number; mtimeMs: number }>();
+    const gitDirty = new Map<string, GitDirtyEntry>();
     for (const entry of parseGitPorcelain(stdout)) {
       const resolved = resolveUnderWorkspace(repoCwd, entry.path);
       if (!resolved) continue;
       const meta = await statRegularFileAsync(resolved.abs);
-      if (meta) gitDirty.set(prefixRepoRel(relRoot, resolved.rel), { status: entry.status, ...meta });
+      if (meta) {
+        gitDirty.set(prefixRepoRel(relRoot, resolved.rel), { status: entry.status, ...meta });
+      } else if (entry.status.includes("D")) {
+        gitDirty.set(prefixRepoRel(relRoot, resolved.rel), {
+          status: entry.status,
+          size: -1,
+          mtimeMs: -1,
+          deleted: true,
+        });
+      }
     }
     return gitDirty;
   } catch {
@@ -578,10 +693,19 @@ function collectSnapshotDiffs(
   before: WorkspaceSnapshot | undefined,
   after: WorkspaceSnapshot,
   changed: Set<string>,
+  deleted: Set<string>,
+  afterTruncated = false,
 ): void {
   for (const [rel, meta] of after.entries()) {
     if (!isSameFileMeta(before?.get(rel), meta)) {
       changed.add(rel);
+    }
+  }
+  if (before && !afterTruncated) {
+    for (const rel of before.keys()) {
+      if (!after.has(rel)) {
+        deleted.add(rel);
+      }
     }
   }
 }
@@ -591,10 +715,18 @@ async function collectSnapshotGitFallback(
   before: WorkspaceSnapshot | undefined,
   after: WorkspaceSnapshot,
   changed: Set<string>,
+  deleted?: Set<string>,
 ): Promise<void> {
   for (const entry of await listGitChangedEntries(cwd)) {
     const resolved = resolveUnderWorkspace(cwd, entry.path);
-    if (!resolved || !statRegularFile(resolved.abs)) continue;
+    if (!resolved) continue;
+    const meta = statRegularFile(resolved.abs);
+    if (!meta) {
+      if (deleted && entry.status.includes("D")) {
+        deleted.add(resolved.rel);
+      }
+      continue;
+    }
     if (isSameFileMeta(before?.get(resolved.rel), after.get(resolved.rel))) continue;
     changed.add(resolved.rel);
   }
@@ -609,11 +741,12 @@ export async function diffWorkspaceSnapshots(
   if (!cwd || !existsSync(cwd)) return [];
   const after = await snapshotWorkspaceFilesAsync(cwd, options);
   const changed = new Set<string>();
+  const deleted = new Set<string>();
   if (before) {
-    collectSnapshotDiffs(before, after.files, changed);
+    collectSnapshotDiffs(before, after.files, changed, deleted, after.truncated);
   }
   if (!before || changed.size === 0) {
-    await collectSnapshotGitFallback(cwd, before, after.files, changed);
+    await collectSnapshotGitFallback(cwd, before, after.files, changed, deleted);
   }
   return [...changed].sort((a, b) => a.localeCompare(b));
 }
@@ -622,12 +755,12 @@ function isUnchangedGitDirtyEntry(
   fullRel: string,
   status: string,
   meta: { size: number; mtimeMs: number },
-  dirtyMap?: Map<string, { status: string; size: number; mtimeMs: number }>,
+  dirtyMap?: Map<string, GitDirtyEntry>,
   fileMap?: WorkspaceSnapshot,
 ): boolean {
   const prevGit = dirtyMap?.get(fullRel);
   if (prevGit) {
-    return prevGit.status === status && isSameFileMeta(prevGit, meta);
+    return !prevGit.deleted && prevGit.status === status && isSameFileMeta(prevGit, meta);
   }
   if (dirtyMap) return false;
   return isSameFileMeta(fileMap?.get(fullRel), meta);
@@ -636,16 +769,25 @@ function isUnchangedGitDirtyEntry(
 async function collectGitDirtyDiffsForRepo(params: {
   repoCwd: string;
   relRoot: string;
-  dirtyMap?: Map<string, { status: string; size: number; mtimeMs: number }>;
+  dirtyMap?: Map<string, GitDirtyEntry>;
   fileMap?: WorkspaceSnapshot;
   changed: Set<string>;
+  deleted: Set<string>;
 }): Promise<void> {
   for (const entry of await listGitChangedEntries(params.repoCwd)) {
     const resolved = resolveUnderWorkspace(params.repoCwd, entry.path);
     if (!resolved) continue;
     const meta = await statRegularFileAsync(resolved.abs);
     const fullRel = prefixRepoRel(params.relRoot, resolved.rel);
-    if (!meta || isUnchangedGitDirtyEntry(fullRel, entry.status, meta, params.dirtyMap, params.fileMap)) {
+    if (!meta) {
+      if (entry.status.includes("D")) {
+        const prev = params.dirtyMap?.get(fullRel);
+        if (prev?.deleted && prev.status === entry.status) continue;
+        params.deleted.add(fullRel);
+      }
+      continue;
+    }
+    if (isUnchangedGitDirtyEntry(fullRel, entry.status, meta, params.dirtyMap, params.fileMap)) {
       continue;
     }
     params.changed.add(fullRel);
@@ -657,6 +799,7 @@ async function collectGitCommittedDiffsForRepo(
   relRoot: string,
   baseHead: string,
   changed: Set<string>,
+  deleted: Set<string>,
 ): Promise<void> {
   const gitBin = resolveGitExecutable();
   if (!gitBin) return;
@@ -665,14 +808,44 @@ async function collectGitCommittedDiffsForRepo(
     if (!currentHead || currentHead === baseHead) return;
     const { stdout: diffOut } = await execFileAsync(
       gitBin,
-      ["-C", repoCwd, "-c", "core.quotepath=false", "diff", "--name-only", baseHead, "HEAD"],
+      ["-C", repoCwd, "-c", "core.quotepath=false", "diff", "--name-status", baseHead, "HEAD"],
       { timeout: 2_500 },
     );
     for (const rawLine of diffOut.split(/\r?\n/)) {
-      const candidate = rawLine.trim().replace(/^"(.*)"$/, "$1");
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const parts = trimmed.split("\t");
+      const status = parts[0] ?? "";
+      if (status.startsWith("R") && parts.length >= 3) {
+        const oldPath = parts[1]!.replace(/^"(.*)"$/, "$1");
+        const newPath = parts[2]!.replace(/^"(.*)"$/, "$1");
+        const oldResolved = resolveUnderWorkspace(repoCwd, toPosix(oldPath));
+        if (oldResolved && !(await statRegularFileAsync(oldResolved.abs))) {
+          deleted.add(prefixRepoRel(relRoot, oldResolved.rel));
+        }
+        const newResolved = resolveUnderWorkspace(repoCwd, toPosix(newPath));
+        if (newResolved && (await statRegularFileAsync(newResolved.abs))) {
+          changed.add(prefixRepoRel(relRoot, newResolved.rel));
+        }
+        continue;
+      }
+      if (status.startsWith("C") && parts.length >= 3) {
+        const newPath = parts[2]!.replace(/^"(.*)"$/, "$1");
+        const resolved = resolveUnderWorkspace(repoCwd, toPosix(newPath));
+        if (resolved && (await statRegularFileAsync(resolved.abs))) {
+          changed.add(prefixRepoRel(relRoot, resolved.rel));
+        }
+        continue;
+      }
+      if (parts.length < 2) continue;
+      const candidate = parts[1]!.replace(/^"(.*)"$/, "$1");
       if (!candidate) continue;
       const resolved = resolveUnderWorkspace(repoCwd, toPosix(candidate));
-      if (resolved && (await statRegularFileAsync(resolved.abs))) {
+      if (!resolved) continue;
+      const exists = Boolean(await statRegularFileAsync(resolved.abs));
+      if (status.startsWith("D")) {
+        if (!exists) deleted.add(prefixRepoRel(relRoot, resolved.rel));
+      } else if (exists) {
         changed.add(prefixRepoRel(relRoot, resolved.rel));
       }
     }
@@ -708,6 +881,7 @@ export async function readBoundedGitDiffStat(
 
 export interface WorkspaceDiffDetails {
   changedFiles: string[];
+  deletedFiles: string[];
   afterFiles: WorkspaceSnapshot;
   nestedRepoRoots: string[];
   hasRootGit: boolean;
@@ -721,6 +895,7 @@ async function diffSingleNestedRepo(params: {
   repoBaseline: GitRepoBaseline | undefined;
   baselineFiles: WorkspaceSnapshot | undefined;
   changed: Set<string>;
+  deleted: Set<string>;
 }): Promise<void> {
   const repoAbs = path.join(params.root, params.relRoot);
   if (!existsSync(path.join(repoAbs, ".git"))) return;
@@ -730,9 +905,16 @@ async function diffSingleNestedRepo(params: {
     dirtyMap: params.repoBaseline?.gitDirty,
     fileMap: params.baselineFiles,
     changed: params.changed,
+    deleted: params.deleted,
   });
   if (params.repoBaseline?.gitHead) {
-    await collectGitCommittedDiffsForRepo(repoAbs, params.relRoot, params.repoBaseline.gitHead, params.changed);
+    await collectGitCommittedDiffsForRepo(
+      repoAbs,
+      params.relRoot,
+      params.repoBaseline.gitHead,
+      params.changed,
+      params.deleted,
+    );
   }
 }
 
@@ -740,6 +922,7 @@ async function diffNestedRepos(params: {
   root: string;
   baseline: WorkspaceBaseline | undefined;
   changed: Set<string>;
+  deleted: Set<string>;
 }): Promise<string[]> {
   const baselineRepoMap = new Map((params.baseline?.nestedRepos ?? []).map((r) => [r.relRoot, r]));
   const discoveredRoots = await discoverNestedGitReposAsync(params.root);
@@ -756,6 +939,7 @@ async function diffNestedRepos(params: {
           repoBaseline: baselineRepoMap.get(relRoot),
           baselineFiles: params.baseline?.files,
           changed: params.changed,
+          deleted: params.deleted,
         }),
       ),
     );
@@ -771,7 +955,8 @@ export async function diffWorkspaceBaselineDetailed(
   const root = path.resolve(cwd);
   const after = await snapshotWorkspaceFilesAsync(root, options);
   const changed = new Set<string>();
-  collectSnapshotDiffs(baseline?.files, after.files, changed);
+  const deleted = new Set<string>();
+  collectSnapshotDiffs(baseline?.files, after.files, changed, deleted, after.truncated);
 
   const hasRootGit = existsSync(path.join(root, ".git"));
   let nestedRepoRoots: string[] = [];
@@ -782,16 +967,22 @@ export async function diffWorkspaceBaselineDetailed(
       dirtyMap: baseline?.gitDirty,
       fileMap: baseline?.files,
       changed,
+      deleted,
     });
     if (baseline?.gitHead) {
-      await collectGitCommittedDiffsForRepo(root, "", baseline.gitHead, changed);
+      await collectGitCommittedDiffsForRepo(root, "", baseline.gitHead, changed, deleted);
     }
   } else {
-    nestedRepoRoots = await diffNestedRepos({ root, baseline, changed });
+    nestedRepoRoots = await diffNestedRepos({ root, baseline, changed, deleted });
+  }
+
+  for (const rel of changed) {
+    deleted.delete(rel);
   }
 
   return {
     changedFiles: [...changed].sort((a, b) => a.localeCompare(b)),
+    deletedFiles: [...deleted].sort((a, b) => a.localeCompare(b)),
     afterFiles: after.files,
     nestedRepoRoots,
     hasRootGit,
@@ -1031,9 +1222,10 @@ function findMissingHtmlAssets(cwd: string, htmlAbsPath: string, htmlRelPath: st
     }
     const cleanRef = rawRef.split(/[?#]/)[0] ?? "";
     if (!cleanRef) continue;
-    const candidate = cleanRef.startsWith("/") ? path.resolve(root, `.${cleanRef}`) : path.resolve(htmlDir, cleanRef);
-    if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) continue;
-    if (!existsSync(candidate)) {
+    const rawCandidate = cleanRef.startsWith("/") ? path.resolve(root, `.${cleanRef}`) : path.resolve(htmlDir, cleanRef);
+    const resolved = resolveUnderWorkspace(root, rawCandidate);
+    if (!resolved) continue;
+    if (!existsSync(resolved.abs)) {
       missing.push(`${htmlRelPath} -> ${cleanRef}`);
     }
   }
@@ -1081,6 +1273,10 @@ function evaluateClaimedFiles(
   for (const rel of claimedPaths) {
     const resolved = resolveClaimedCandidate(cwd, rel, diff);
     if (!resolved) {
+      const suffix = `/${rel}`;
+      if (diff.deletedFiles.some((f) => f === rel || f.endsWith(suffix))) {
+        continue;
+      }
       missingClaimed.push(rel);
       continue;
     }
@@ -1098,13 +1294,28 @@ function evaluateClaimedFiles(
   return { missingClaimed, emptyClaimed, existingClaimed };
 }
 
+function formatArtifactDetail(targetFiles: readonly string[], deletedFiles: readonly string[]): string {
+  if (targetFiles.length > 0 && deletedFiles.length > 0) {
+    return `${targetFiles.length} file(s): ${targetFiles.slice(0, 4).join(", ")} (${deletedFiles.length} deleted: ${deletedFiles.slice(0, 4).join(", ")})`;
+  }
+  if (deletedFiles.length > 0) {
+    return `${deletedFiles.length} deleted file(s): ${deletedFiles.slice(0, 4).join(", ")}`;
+  }
+  if (targetFiles.length > 0) {
+    return `${targetFiles.length} file(s): ${targetFiles.slice(0, 4).join(", ")}`;
+  }
+  return "No workspace artifacts changed";
+}
+
 function buildArtifactCheck(params: {
   requireDiff: boolean;
   targetFiles: readonly string[];
+  deletedFiles: readonly string[];
   emptyClaimed: readonly string[];
   missingClaimed: readonly string[];
   diff: WorkspaceDiffDetails;
 }): { check: VerificationCheckItem; failed: boolean } {
+  const totalMutations = params.targetFiles.length + params.deletedFiles.length;
   if (params.emptyClaimed.length > 0) {
     return {
       failed: true,
@@ -1117,7 +1328,7 @@ function buildArtifactCheck(params: {
       },
     };
   }
-  if (params.requireDiff && params.targetFiles.length === 0) {
+  if (params.requireDiff && totalMutations === 0) {
     if (params.diff.truncated && !params.diff.hasRootGit) {
       return {
         failed: false,
@@ -1160,11 +1371,8 @@ function buildArtifactCheck(params: {
       id: "artifact",
       label: "Workspace artifacts",
       category: "artifact",
-      status: params.targetFiles.length > 0 ? "pass" : "skipped",
-      detail:
-        params.targetFiles.length > 0
-          ? `${params.targetFiles.length} file(s): ${params.targetFiles.slice(0, 4).join(", ")}`
-          : "No workspace artifacts changed",
+      status: totalMutations > 0 ? "pass" : "skipped",
+      detail: formatArtifactDetail(params.targetFiles, params.deletedFiles),
     },
   };
 }
@@ -1292,7 +1500,7 @@ export async function runL1DeterministicChecks(input: {
   requireDiff?: boolean;
   executionKind?: ExecutionKind;
   scanOptions?: { maxFiles?: number; timeBudgetMs?: number };
-}): Promise<{ checks: VerificationCheckItem[]; changedFiles: string[]; passed: boolean }> {
+}): Promise<{ checks: VerificationCheckItem[]; changedFiles: string[]; deletedFiles: string[]; passed: boolean }> {
   const {
     cwd,
     beforeSnapshot,
@@ -1317,6 +1525,7 @@ export async function runL1DeterministicChecks(input: {
         },
       ],
       changedFiles: [],
+      deletedFiles: [],
       passed: true,
     };
   }
@@ -1328,7 +1537,7 @@ export async function runL1DeterministicChecks(input: {
   const { missingClaimed, emptyClaimed, existingClaimed } = evaluateClaimedFiles(cwd, claimedPaths, diff);
 
   let targetFiles = [...new Set([...diff.changedFiles, ...existingClaimed])].slice(0, 12);
-  if (!requireDiff && executionKind === "workspace_build" && targetFiles.length === 0) {
+  if (!requireDiff && executionKind === "workspace_build" && targetFiles.length === 0 && diff.deletedFiles.length === 0) {
     targetFiles = [...diff.afterFiles.keys()]
       .filter((f) => /\.(?:html?|js|mjs|cjs|json|py|css|ts)$/i.test(f))
       .slice(0, 8);
@@ -1338,6 +1547,7 @@ export async function runL1DeterministicChecks(input: {
   const artifact = buildArtifactCheck({
     requireDiff,
     targetFiles,
+    deletedFiles: diff.deletedFiles,
     emptyClaimed,
     missingClaimed,
     diff,
@@ -1360,7 +1570,7 @@ export async function runL1DeterministicChecks(input: {
   if (viewport) checks.push(viewport.check);
 
   const passed = !artifact.failed && !syntax.failed && !htmlAssets?.failed && !viewport?.failed;
-  return { checks, changedFiles: targetFiles, passed };
+  return { checks, changedFiles: targetFiles, deletedFiles: diff.deletedFiles, passed };
 }
 
 /** Parses strict JSON returned by independent L2 verifier model. */
@@ -1436,6 +1646,14 @@ export function parseIndependentAuditResponse(raw: string): {
   return { verdict, summary, checks, gaps };
 }
 
+function classifyAuditError(err: unknown): VerificationDegradedReason {
+  if (err instanceof Error) {
+    if (err.name === "TimeoutError" || err.name === "AbortError") return "auditor_timeout";
+    if (/timeout|timed\s*out|abort/i.test(err.message)) return "auditor_timeout";
+  }
+  return "auditor_error";
+}
+
 /** Executes tiered verification: L1 deterministic checks always, plus L2 read-only audit on full_signoff. */
 export async function runVerificationPipeline(input: {
   botId: string;
@@ -1453,6 +1671,7 @@ export async function runVerificationPipeline(input: {
   executionKind?: ExecutionKind;
   scanOptions?: { maxFiles?: number; timeBudgetMs?: number };
   verifierTimeoutMs?: number;
+  auditMaxRetries?: number;
   runIndependentAudit?: (args: {
     botId: string;
     threadId: string;
@@ -1506,6 +1725,7 @@ export async function runVerificationPipeline(input: {
     };
   }
 
+  let degradedReason: VerificationDegradedReason = "auditor_unavailable";
   if (input.runIndependentAudit) {
     const fileExcerpts =
       input.cwd && l1.changedFiles.length > 0 ? readGroundedFileExcerpts(input.cwd, l1.changedFiles) : [];
@@ -1513,54 +1733,69 @@ export async function runVerificationPipeline(input: {
       userRequirements: input.userRequirements,
       acceptanceCriteria: input.acceptanceCriteria,
       changedFiles: l1.changedFiles,
+      deletedFiles: l1.deletedFiles,
       fileExcerpts,
       l1Checks: l1.checks,
       workerReplyText: input.replyText,
       executionKind: input.executionKind,
     });
-    try {
-      const auditResult = await input.runIndependentAudit({
-        botId: input.botId,
-        threadId: input.mainThreadId,
-        prompt,
-        timeoutMs: input.verifierTimeoutMs ?? 25_000,
-      });
-      if (auditResult?.text) {
-        const parsed = parseIndependentAuditResponse(auditResult.text);
-        if (parsed) {
-          const seenIds = new Set(l1.checks.map((c) => c.id));
-          const mergedChecks = [...l1.checks];
-          for (const item of parsed.checks) {
-            const uniqueId = seenIds.has(item.id) ? `${item.id}_${mergedChecks.length}` : item.id;
-            seenIds.add(uniqueId);
-            mergedChecks.push({ ...item, id: uniqueId });
+    const maxRetries = Math.max(0, Math.min(1, Math.floor(input.auditMaxRetries ?? 1)));
+    const totalTimeoutMs = Math.max(1_000, input.verifierTimeoutMs ?? 25_000);
+    const deadline = Date.now() + totalTimeoutMs;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const remainingMs = Math.max(1_000, deadline - Date.now());
+      try {
+        const auditResult = await input.runIndependentAudit({
+          botId: input.botId,
+          threadId: input.mainThreadId,
+          prompt,
+          timeoutMs: remainingMs,
+        });
+        if (!auditResult?.text) {
+          degradedReason = "auditor_unavailable";
+        } else {
+          const parsed = parseIndependentAuditResponse(auditResult.text);
+          if (parsed) {
+            const seenIds = new Set(l1.checks.map((c) => c.id));
+            const mergedChecks = [...l1.checks];
+            for (const item of parsed.checks) {
+              const uniqueId = seenIds.has(item.id) ? `${item.id}_${mergedChecks.length}` : item.id;
+              seenIds.add(uniqueId);
+              mergedChecks.push({ ...item, id: uniqueId });
+            }
+            return {
+              tier: input.tier,
+              verdict: parsed.verdict,
+              round: input.round,
+              maxAutoFixRounds: input.maxAutoFixRounds,
+              auditorProvider: auditResult.provider,
+              ...(auditResult.model ? { auditorModel: auditResult.model } : {}),
+              summary: parsed.summary,
+              checks: mergedChecks,
+              gaps: parsed.gaps,
+              evaluatedAt,
+            };
           }
-          return {
-            tier: input.tier,
-            verdict: parsed.verdict,
-            round: input.round,
-            maxAutoFixRounds: input.maxAutoFixRounds,
-            auditorProvider: auditResult.provider,
-            ...(auditResult.model ? { auditorModel: auditResult.model } : {}),
-            summary: parsed.summary,
-            checks: mergedChecks,
-            gaps: parsed.gaps,
-            evaluatedAt,
-          };
+          degradedReason = "auditor_malformed";
         }
+      } catch (err) {
+        degradedReason = classifyAuditError(err);
       }
-    } catch {
-      // Independent auditor error/timeout degrades cleanly to L1 pass + warning check.
+      if (attempt < maxRetries && deadline - Date.now() < 1_000) {
+        break;
+      }
     }
   }
 
   return {
     tier: input.tier,
-    verdict: "pass",
+    verdict: "degraded",
+    degradedReason,
     round: input.round,
     maxAutoFixRounds: input.maxAutoFixRounds,
     auditorProvider: "deterministic_fallback",
-    summary: "Deterministic L1 checks passed; independent auditor unavailable or skipped.",
+    summary: `Deterministic L1 checks passed; independent L2 audit degraded (${degradedReason}).`,
     checks: [
       ...l1.checks,
       {
@@ -1568,7 +1803,7 @@ export async function runVerificationPipeline(input: {
         label: "Independent requirement audit",
         category: "requirement",
         status: "warn",
-        detail: "Auditor unavailable — please review and sign off",
+        detail: `Audit degraded (${degradedReason}) — manual review required`,
       },
     ],
     gaps: [],

@@ -5,6 +5,7 @@ import { evaluateTurnExecutionPolicy, findPolicyProfile } from "../../packages/s
 import type { HarnessPolicyBundle, TaskDifficulty, TurnExecutionPolicy } from "../../packages/shared/policy-schema.ts";
 import { HarnessDecideRequestSchema } from "../../packages/shared/wire.ts";
 import { loadActivePolicy } from "./policy.ts";
+import { consumeDailyRateLimitViaDo, resolveStateDoNamespace } from "./telemetry.ts";
 
 export const WORKERS_AI_DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4";
 export const WORKERS_AI_DEFAULT_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
@@ -368,26 +369,47 @@ async function runDeciderCascade(
     };
   }
 
-  const kv = (env as unknown as { HARNESS_POLICY_KV?: KVNamespace }).HARNESS_POLICY_KV;
-  if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
-    const dayKey = `decider:day:${new Date(nowMs).toISOString().slice(0, 10)}:${caller.userId}`;
-    const limits = PLAN_LIMITS[caller.plan] ?? PLAN_LIMITS.free;
-    try {
-      const stored = await kv.get(dayKey);
-      const count = stored ? Number.parseInt(stored, 10) : 0;
-      if (Number.isFinite(count) && count >= limits.perDay) {
+  const day = new Date(nowMs).toISOString().slice(0, 10);
+  const limits = PLAN_LIMITS[caller.plan] ?? PLAN_LIMITS.free;
+  const dayRetryAfterSec = Math.max(1, Math.ceil(((Math.floor(nowMs / 86_400_000) + 1) * 86_400_000 - nowMs) / 1_000));
+  const stateDo = resolveStateDoNamespace(env);
+  let handledByDo = false;
+  if (stateDo) {
+    const doLimit = await consumeDailyRateLimitViaDo(stateDo, day, caller.userId, limits.perDay, nowMs);
+    if (doLimit) {
+      handledByDo = true;
+      if (!doLimit.allowed) {
         return {
           ok: false as const,
-          response: jsonResponse({ error: "decider_rate_limited", retryAfterSec: 3600 }, 429, {
-            "retry-after": "3600",
+          response: jsonResponse({ error: "decider_rate_limited", retryAfterSec: dayRetryAfterSec }, 429, {
+            "retry-after": String(dayRetryAfterSec),
           }),
         };
       }
-      await kv.put(dayKey, String((Number.isFinite(count) ? count : 0) + 1), {
-        expirationTtl: 86_400,
-      });
-    } catch {
-      // Non-fatal
+    }
+  }
+
+  if (!handledByDo) {
+    const kv = (env as unknown as { HARNESS_POLICY_KV?: KVNamespace }).HARNESS_POLICY_KV;
+    if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+      const dayKey = `decider:day:${day}:${caller.userId}`;
+      try {
+        const stored = await kv.get(dayKey);
+        const count = stored ? Number.parseInt(stored, 10) : 0;
+        if (Number.isFinite(count) && count >= limits.perDay) {
+          return {
+            ok: false as const,
+            response: jsonResponse({ error: "decider_rate_limited", retryAfterSec: dayRetryAfterSec }, 429, {
+              "retry-after": String(dayRetryAfterSec),
+            }),
+          };
+        }
+        await kv.put(dayKey, String((Number.isFinite(count) ? count : 0) + 1), {
+          expirationTtl: 86_400,
+        });
+      } catch {
+        // Non-fatal
+      }
     }
   }
 
@@ -444,6 +466,7 @@ export async function handleCapabilities(
       features: {
         taskDifficultySignal: true,
         hotPolicyKv: Boolean(kv),
+        durableStateDo: Boolean(resolveStateDoNamespace(env)),
         telemetry: true,
         verificationTier: true,
         statefulCascade: true,
@@ -462,8 +485,9 @@ export async function handleLegacySystemOne(
   nowMs = Date.now(),
   options?: DeciderResolutionOptions,
 ): Promise<Response> {
-  const seamHeader = options?.legacySeamHeader ?? "x-pacegate-seam";
-  const seam = (request.headers.get(seamHeader) ?? request.headers.get("x-pacegate-seam") ?? "").trim();
+  const primarySeam = request.headers.get("x-pacegate-seam");
+  const legacySeam = options?.legacySeamHeader ? request.headers.get(options.legacySeamHeader) : null;
+  const seam = (primarySeam ?? legacySeam ?? "").trim();
   if (!ALLOWED_DECIDER_SEAMS.has(seam)) {
     return jsonResponse({ error: "invalid_seam" }, 400);
   }

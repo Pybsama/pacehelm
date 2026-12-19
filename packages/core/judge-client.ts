@@ -733,6 +733,7 @@ export class SessionLifecycleJudgeClient {
             headers: {
               authorization: `Bearer ${gw.token}`,
               "content-type": "application/json",
+              "x-pacegate-seam": "sessionLifecycle",
               ...this.legacySeamHeaders(),
             },
             body: JSON.stringify({ state, model: fallbackModel, questions }),

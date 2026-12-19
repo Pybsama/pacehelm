@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2390,6 +2390,7 @@ describe("Signal-Decision Router & PaceGateHostAdapter", () => {
     expect(decideCalls).toBe(1);
 
     // Persists across store reload
+    await lc1.store.flush();
     const lc2 = makeLc();
     expect(lc2.store.isBotEnabled("botA")).toBe(false);
     expect(lc2.store.isBotEnabled("botB")).toBe(true);
@@ -3564,5 +3565,170 @@ describe("Isolated worker hardening (interrupt propagation, host APIs, concurren
     expect(outE2.kind).toBe("proceed");
     expect(outE2.planReadOnly).toBe(false);
     decideSpy.mockRestore();
+  });
+
+  it("coalesces rapid state-store writes asynchronously and exempts active threads from eviction", async () => {
+    const dir = makeTempDir();
+    const store = new SessionLifecycleStore(dir, { flushDebounceMs: 20 });
+    const stateFile = join(dir, "session-lifecycle", "state.json");
+
+    for (let i = 0; i < 10; i += 1) {
+      store.patchThread(`burst-${i}`, { turnsSinceFreshOrCompact: i + 1 });
+    }
+    expect(existsSync(stateFile)).toBe(false);
+    await store.flush();
+    expect(existsSync(stateFile)).toBe(true);
+    const reloaded = JSON.parse(readFileSync(stateFile, "utf8")) as { threads: Record<string, { turnsSinceFreshOrCompact: number }> };
+    expect(reloaded.threads["burst-9"]?.turnsSinceFreshOrCompact).toBe(10);
+
+    // Seed protected active threads with very old timestamps alongside >300 stale direct threads.
+    const activeEntries: Array<[string, Parameters<SessionLifecycleStore["patchThread"]>[1]]> = [
+      ["act-clarify", { phase: "clarifying", lastDecision: { at: 1 } as never }],
+      [
+        "act-running",
+        {
+          phase: "executing_isolated",
+          isolatedTask: { mainThreadId: "act-running", workerThreadId: "w-1", brief: "b", status: "running", recentSteps: [], updatedAt: 1 },
+          lastDecision: { at: 1 } as never,
+        },
+      ],
+      [
+        "act-verifying",
+        {
+          phase: "verifying",
+          isolatedTask: { mainThreadId: "act-verifying", workerThreadId: "w-2", brief: "b", status: "verifying", recentSteps: [], updatedAt: 1 },
+          lastDecision: { at: 1 } as never,
+        },
+      ],
+      [
+        "act-await-acc",
+        {
+          phase: "awaiting_acceptance",
+          isolatedTask: { mainThreadId: "act-await-acc", workerThreadId: "w-3", brief: "b", status: "awaiting_acceptance", recentSteps: [], updatedAt: 1 },
+          lastDecision: { at: 1 } as never,
+        },
+      ],
+      [
+        "act-await-fix",
+        {
+          phase: "awaiting_fix",
+          isolatedTask: { mainThreadId: "act-await-fix", workerThreadId: "w-4", brief: "b", status: "awaiting_fix", recentSteps: [], updatedAt: 1 },
+          lastDecision: { at: 1 } as never,
+        },
+      ],
+      [
+        "act-stopped",
+        {
+          phase: "awaiting_fix",
+          isolatedTask: { mainThreadId: "act-stopped", workerThreadId: "w-5", brief: "b", status: "stopped", recentSteps: [], updatedAt: 1 },
+          lastDecision: { at: 1 } as never,
+        },
+      ],
+    ];
+    for (const [id, patch] of activeEntries) {
+      store.patchThread(id, patch);
+    }
+    for (let i = 0; i < 310; i += 1) {
+      store.patchThread(`done-${i}`, {
+        phase: "direct",
+        isolatedTask: {
+          mainThreadId: `done-${i}`,
+          workerThreadId: `wd-${i}`,
+          brief: "done",
+          status: "completed",
+          recentSteps: [],
+          updatedAt: 1000 + i,
+        },
+        lastDecision: { at: 1000 + i } as never,
+      });
+    }
+    store.flushSync();
+    const afterEvict = new SessionLifecycleStore(dir);
+    for (const [id] of activeEntries) {
+      expect(afterEvict.getThread(id).phase).not.toBe("direct");
+    }
+    expect(afterEvict.getThread("done-0").isolatedTask).toBeNull();
+    expect(afterEvict.getThread("done-309").isolatedTask?.status).toBe("completed");
+  });
+
+  it("handles degraded L2 verification explicitly without inflating pass counts or emitting verified_pass telemetry (D11)", async () => {
+    const dir = makeTempDir();
+    const workspaceDir = makeTempDir();
+    writeFileSync(join(workspaceDir, "app.html"), "<!doctype html><html><body>ok</body></html>");
+    const telemetryCalls: Array<Record<string, unknown>> = [];
+    const store = new SessionLifecycleStore(dir);
+    const judge = new SessionLifecycleJudgeClient({
+      gatewayBaseUrl: () => "https://edge.example.com/v1",
+      gatewayToken: () => "tok_degraded_test",
+      fetchImpl: async (input, init) => {
+        if (String(input).includes("/telemetry")) {
+          telemetryCalls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return jsonResponse({ ok: true }, 202);
+        }
+        return jsonResponse({ ok: true }, 200);
+      },
+    });
+    const sendToWorker = vi.fn(async () => true);
+    const engine = new SessionLifecycleEngine({
+      store,
+      judge,
+      getRecentExchanges: () => [],
+      getContextUsagePct: () => ({ pct: 10 }),
+      getThreadRuntime: () => ({ driverKind: "codex", model: "gpt-4.1", place: "local", contextPct: 10 }),
+      hasWorkspaceDiff: () => true,
+      getWorkspaceDir: () => workspaceDir,
+      runIndependentAudit: async () => {
+        throw new Error("auditor down");
+      },
+      startFresh: () => null,
+      spawnEphemeralWorker: async () => null,
+      sendToWorker,
+      deleteWorkerTask: () => {},
+      appendMainNotice: () => {},
+      scheduleWarmCompact: () => {},
+      interruptWorker: async () => {},
+      replayWithPriorContext: async () => {},
+      broadcastState: () => {},
+    });
+
+    store.patchThread("m-deg", {
+      phase: "executing_isolated",
+      isolatedTask: {
+        mainThreadId: "m-deg",
+        workerThreadId: "w-deg",
+        brief: "Build app.html",
+        triggerText: "Build app.html",
+        status: "running",
+        recentSteps: [],
+        verificationTier: "full_signoff",
+        verificationRound: 0,
+        startedAt: 100,
+        updatedAt: 100,
+      },
+    });
+
+    await engine.afterTurn({
+      botId: "b1",
+      threadId: "w-deg",
+      ok: true,
+      stopped: false,
+      replyText: "Created `app.html`.",
+    });
+
+    const snap = store.getThread("m-deg");
+    expect(snap.phase).toBe("awaiting_acceptance");
+    expect(snap.isolatedTask?.verificationReport?.verdict).toBe("degraded");
+    expect(snap.isolatedTask?.verificationReport?.degradedReason).toBe("auditor_error");
+    expect(snap.lastDecision?.action).toBe("audit_degraded");
+    expect(store.getMetrics().verifyAuditDegradedCount).toBe(1);
+    expect(store.getMetrics().verifyFullSignoffPassCount).toBe(0);
+    expect(sendToWorker).not.toHaveBeenCalled();
+    expect(telemetryCalls.some((e) => e.outcome === "verified_pass")).toBe(false);
+
+    // User acceptance still closes cleanly and records accepted telemetry.
+    const accepted = engine.acceptIsolated("b1", "m-deg");
+    expect(accepted.phase).toBe("direct");
+    expect(accepted.isolatedTask?.status).toBe("completed");
+    expect(store.getMetrics().verifyUserAcceptedCount).toBe(1);
   });
 });

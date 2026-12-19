@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   DEFAULT_LIFECYCLE_TOGGLES,
@@ -21,6 +22,22 @@ interface PersistedLifecycleFile {
 
 const MAX_THREADS_STORED = 300;
 const STALE_WORKER_MS = 24 * 60 * 60_000;
+const DEFAULT_FLUSH_DEBOUNCE_MS = 25;
+
+function isProtectedThread(snap: ThreadLifecycleSnapshot): boolean {
+  if (snap.phase === "clarifying") return true;
+  const status = snap.isolatedTask?.status;
+  return status !== undefined && status !== "completed" && status !== "abandoned";
+}
+
+function threadRecencyMs(snap: ThreadLifecycleSnapshot): number {
+  return Math.max(
+    snap.lastDecision?.at ?? 0,
+    snap.isolatedTask?.updatedAt ?? 0,
+    snap.planAnchor?.updatedAt ?? 0,
+    snap.autoFresh?.createdAt ?? 0,
+  );
+}
 
 function defaultThread(threadId: string): ThreadLifecycleSnapshot {
   return {
@@ -33,20 +50,35 @@ function defaultThread(threadId: string): ThreadLifecycleSnapshot {
   };
 }
 
-function atomicWriteJson(filePath: string, data: unknown): void {
+function atomicWriteJsonSync(filePath: string, payload: string, seq: number): void {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-  renameSync(tmp, filePath);
+  const tmp = `${filePath}.${process.pid}.${seq}.tmp`;
+  try {
+    writeFileSync(tmp, payload, { mode: 0o600 });
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
 }
 
 /** Persistent per-thread lifecycle state, toggles, and implicit health metrics. */
 export class SessionLifecycleStore {
   private readonly filePath: string;
+  private readonly flushDebounceMs: number;
   private data: PersistedLifecycleFile;
+  private dirty = false;
+  private dirReady = false;
+  private writeSeq = 0;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushing: Promise<void> | null = null;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options?: { flushDebounceMs?: number }) {
     this.filePath = join(dataDir, "session-lifecycle", "state.json");
+    const rawDebounce = options?.flushDebounceMs ?? DEFAULT_FLUSH_DEBOUNCE_MS;
+    this.flushDebounceMs = Number.isFinite(rawDebounce) && rawDebounce >= 0 ? Math.floor(rawDebounce) : DEFAULT_FLUSH_DEBOUNCE_MS;
     this.data = this.load();
   }
 
@@ -77,16 +109,96 @@ export class SessionLifecycleStore {
     };
   }
 
-  private persist(): void {
+  private evictOverflowThreads(): void {
     const entries = Object.entries(this.data.threads);
-    if (entries.length > MAX_THREADS_STORED) {
-      const sorted = entries.sort((a, b) => (a[1].lastDecision?.at ?? 0) - (b[1].lastDecision?.at ?? 0));
-      for (const [key] of sorted.slice(0, entries.length - MAX_THREADS_STORED)) {
-        delete this.data.threads[key];
-      }
+    if (entries.length <= MAX_THREADS_STORED) return;
+    const excess = entries.length - MAX_THREADS_STORED;
+    const evictable = entries
+      .filter(([, snap]) => !isProtectedThread(snap))
+      .sort((a, b) => threadRecencyMs(a[1]) - threadRecencyMs(b[1]));
+    for (const [key] of evictable.slice(0, excess)) {
+      delete this.data.threads[key];
     }
+  }
+
+  private async ensureParentDir(): Promise<void> {
+    if (this.dirReady) return;
+    await mkdir(dirname(this.filePath), { recursive: true, mode: 0o700 });
+    this.dirReady = true;
+  }
+
+  private async writeSnapshotAsync(payload: string): Promise<void> {
+    const tmp = `${this.filePath}.${process.pid}.${++this.writeSeq}.tmp`;
     try {
-      atomicWriteJson(this.filePath, this.data);
+      await this.ensureParentDir();
+      await writeFile(tmp, payload, { mode: 0o600 });
+      await rename(tmp, this.filePath);
+    } catch {
+      await unlink(tmp).catch(() => {});
+    }
+  }
+
+  private drainFlush(): Promise<void> {
+    if (this.flushing) return this.flushing;
+    const run = (async () => {
+      while (this.dirty) {
+        this.evictOverflowThreads();
+        const payload = JSON.stringify(this.data, null, 2);
+        this.dirty = false;
+        await this.writeSnapshotAsync(payload);
+      }
+    })();
+    this.flushing = run.finally(() => {
+      this.flushing = null;
+      if (this.dirty && !this.flushTimer) {
+        this.scheduleFlush();
+      }
+    });
+    return this.flushing;
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer || this.flushing) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.drainFlush();
+    }, this.flushDebounceMs);
+    this.flushTimer.unref?.();
+  }
+
+  private persist(): void {
+    this.evictOverflowThreads();
+    this.dirty = true;
+    this.scheduleFlush();
+  }
+
+  /** Flushes all buffered mutations asynchronously to disk without blocking the event loop. */
+  async flush(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.flushing) {
+      await this.flushing;
+    }
+    if (this.dirty) {
+      await this.drainFlush();
+    }
+  }
+
+  /** Synchronously flushes dirty state during graceful shutdown so buffered mutations are never lost. */
+  flushSync(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (!this.dirty) return;
+    this.evictOverflowThreads();
+    const payload = JSON.stringify(this.data, null, 2);
+    this.dirty = false;
+    try {
+      atomicWriteJsonSync(this.filePath, payload, ++this.writeSeq);
+      this.dirReady = true;
     } catch {}
   }
 

@@ -22,6 +22,7 @@ import {
   type VerificationTier,
 } from "../shared/contracts.ts";
 import {
+  findCatalogModel,
   selectCascadeEscalationPolicy,
   type CascadeEscalationPolicyResult,
 } from "../shared/policy-eval.ts";
@@ -320,7 +321,7 @@ function buildPreTurnRuntimeInput(
   if (!runtime) return undefined;
   const offeredEffortLevels = sanitizeCapabilityList(runtime.offeredEffortLevels, 16);
   const offeredVariants = sanitizeCapabilityList(runtime.offeredVariants, 32);
-  const tierHint = runtime.tierHint ?? runtime.catalogModels?.find((c) => c.id === runtime.model)?.tier;
+  const tierHint = runtime.tierHint ?? findCatalogModel(runtime.catalogModels, runtime.model)?.tier;
   return {
     driverKind: runtime.driverKind,
     model: runtime.model,
@@ -1293,6 +1294,47 @@ export class SessionLifecycleEngine {
         gen,
         doneNow,
       });
+    }
+
+    if (report.verdict === "degraded") {
+      // L2 independent audit could not complete: retain worker for explicit human review without rework/cascade or pass inflation.
+      const degradedSummary = (summaryText.trim() || currentCard.summary || "Isolated execution completed.").slice(0, 3_500);
+      if (postNoticeOnPass) {
+        this.deps.appendMainNotice(botId, mainThreadId, degradedSummary, {
+          kind: "text",
+          turnSucceeded: true,
+          workerThreadId,
+        });
+      }
+      const degradedCard: IsolatedTaskCardState = {
+        ...currentCard,
+        status: "awaiting_acceptance",
+        verificationTier: "full_signoff",
+        verificationReport: report,
+        summary: degradedSummary.slice(0, 400),
+        updatedAt: doneNow,
+      };
+      const degradedDecision: SessionLifecycleDecision = {
+        at: doneNow,
+        layer: "layer0",
+        provider: report.auditorProvider,
+        latencyMs: 0,
+        intentClarity: "clear_actionable",
+        clarityP: 1,
+        topicShiftP: 0,
+        verificationTier: "full_signoff",
+        action: "audit_degraded",
+      };
+      this.deps.store.patchThread(mainThreadId, {
+        phase: "awaiting_acceptance",
+        clarifyingRounds: 0,
+        isolatedTask: degradedCard,
+        turnsSinceFreshOrCompact: currentSnap.turnsSinceFreshOrCompact + (postNoticeOnPass ? 1 : 0),
+        lastDecision: degradedDecision,
+      });
+      this.deps.store.recordMetric("verifyAuditDegradedCount", 1);
+      this.deps.judge.emitDecisionInspector(mainThreadId, degradedDecision);
+      return this.emitState(mainThreadId);
     }
 
     // Verification PASSED

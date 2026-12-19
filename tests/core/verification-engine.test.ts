@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildCascadeHandoffPacket, formatCascadeHandoffBrief } from "../../packages/core/cascade-handoff.ts";
 import { resolveVerificationTier } from "../../packages/core/layer0-signals.ts";
 import {
   buildVerificationAuditPrompt,
@@ -15,10 +16,12 @@ import {
   detectWorkerAwaitingUserInput,
   detectWorkspaceProjectState,
   diffWorkspaceBaseline,
+  diffWorkspaceBaselineDetailed,
   diffWorkspaceSnapshots,
   extractClaimedFilePaths,
   parseIndependentAuditResponse,
   readGroundedFileExcerpts,
+  resolveGitExecutable,
   runL1DeterministicChecks,
   runVerificationPipeline,
   snapshotWorkspaceFiles,
@@ -224,8 +227,11 @@ describe("Adaptive Verification Engine (L1 deterministic + L2 independent audit)
     expect(l2Fail.gaps).toEqual(["Missing admin approval/reject controls"]);
     expect(l2Fail.auditorModel).toBe("gpt-4.1");
 
-    // Auditor unparseable / null falls back cleanly to L1 pass with warning check.
-    auditSpy.mockResolvedValueOnce({ text: "not valid json", provider: "codex" });
+    // Auditor unparseable twice -> explicit degraded verdict after 1 bounded retry (D11).
+    auditSpy.mockClear();
+    auditSpy
+      .mockResolvedValueOnce({ text: "not valid json", provider: "codex" })
+      .mockResolvedValueOnce({ text: "still malformed", provider: "codex" });
     const l2Fallback = await runVerificationPipeline({
       botId: "b1",
       mainThreadId: "m1",
@@ -239,7 +245,9 @@ describe("Adaptive Verification Engine (L1 deterministic + L2 independent audit)
       acceptanceCriteria: ["Mobile layout"],
       runIndependentAudit: auditSpy,
     });
-    expect(l2Fallback.verdict).toBe("pass");
+    expect(auditSpy).toHaveBeenCalledTimes(2);
+    expect(l2Fallback.verdict).toBe("degraded");
+    expect(l2Fallback.degradedReason).toBe("auditor_malformed");
     expect(l2Fallback.auditorProvider).toBe("deterministic_fallback");
     expect(l2Fallback.checks.some((c) => c.id === "independent_audit" && c.status === "warn")).toBe(true);
 
@@ -528,5 +536,223 @@ describe("Adaptive Verification Engine (L1 deterministic + L2 independent audit)
       "research_or_audit",
     );
     expect(researchRework).toContain("do not modify workspace files unless explicitly requested");
+  });
+
+  it("tracks deleted files across snapshot, git dirty, git committed, audit prompt, and cascade handoff (D7)", async () => {
+    // 1. Non-git snapshot deletion passes requireDiff on pure cleanup task.
+    const snapDir = makeWorkspace();
+    writeFileSync(join(snapDir, "obsolete.ts"), "export const old = 1;\n");
+    const beforeSnap = await captureWorkspaceBaselineAsync(snapDir);
+    rmSync(join(snapDir, "obsolete.ts"));
+    const snapL1 = await runL1DeterministicChecks({
+      cwd: snapDir,
+      beforeBaseline: beforeSnap,
+      replyText: "Removed `obsolete.ts`.",
+      tier: "checkpoint",
+      acceptanceCriteria: ["Delete obsolete file"],
+      userRequirements: ["Clean up obsolete.ts"],
+      requireDiff: true,
+    });
+    expect(snapL1.passed).toBe(true);
+    expect(snapL1.deletedFiles).toEqual(["obsolete.ts"]);
+    expect(snapL1.checks.find((c) => c.id === "artifact")?.status).toBe("pass");
+    expect(snapL1.checks.find((c) => c.id === "artifact")?.detail).toContain("1 deleted file(s): obsolete.ts");
+
+    // 2. Git repo: pre-existing deletion is ignored, worker dirty & committed deletions are detected.
+    const repoDir = makeWorkspace();
+    const git = (...args: string[]) => execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8" });
+    git("init", "--quiet");
+    writeFileSync(join(repoDir, "pre-deleted.txt"), "pre\n");
+    writeFileSync(join(repoDir, "dirty-del.txt"), "dirty\n");
+    writeFileSync(join(repoDir, "committed-del.txt"), "committed\n");
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--quiet",
+      "-m",
+      "init",
+    );
+    rmSync(join(repoDir, "pre-deleted.txt"));
+    const repoBase = await captureWorkspaceBaselineAsync(repoDir);
+
+    rmSync(join(repoDir, "dirty-del.txt"));
+    git("rm", "--quiet", "committed-del.txt");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--quiet",
+      "-m",
+      "remove obsolete",
+    );
+    const diff = await diffWorkspaceBaselineDetailed(repoBase, repoDir);
+    expect(diff.deletedFiles).toContain("dirty-del.txt");
+    expect(diff.deletedFiles).toContain("committed-del.txt");
+    expect(diff.deletedFiles).not.toContain("pre-deleted.txt");
+
+    const prompt = buildVerificationAuditPrompt({
+      userRequirements: ["Remove unused files"],
+      acceptanceCriteria: [],
+      changedFiles: [],
+      deletedFiles: diff.deletedFiles,
+      fileExcerpts: [],
+      l1Checks: [],
+      workerReplyText: "Deleted unused files.",
+    });
+    expect(prompt).toContain("deletedFiles");
+    expect(prompt).toContain("committed-del.txt");
+
+    const packet = await buildCascadeHandoffPacket({
+      hop: 1,
+      cwd: repoDir,
+      baseline: repoBase,
+      fromModel: "gpt-4.1",
+      fromTier: "balanced",
+      toModel: "gpt-5",
+      toTier: "flagship",
+      card: {
+        mainThreadId: "m1",
+        workerThreadId: "w1",
+        brief: "Cleanup",
+        status: "verifying",
+        recentSteps: [],
+        updatedAt: 1,
+      },
+      report: {
+        tier: "full_signoff",
+        verdict: "fail",
+        round: 1,
+        maxAutoFixRounds: 2,
+        auditorProvider: "codex",
+        summary: "Missing doc update",
+        checks: [],
+        gaps: ["Update README"],
+        evaluatedAt: 2,
+      },
+      acceptanceCriteria: [],
+    });
+    expect(packet.deletedFiles).toEqual(["committed-del.txt", "dirty-del.txt"]);
+    expect(formatCascadeHandoffBrief(packet)).toContain("### Workspace Deleted Files");
+  });
+
+  it("blocks symlink escapes out of workspace in excerpts and HTML asset checks (D8)", async () => {
+    const outerDir = makeWorkspace();
+    const wsDir = makeWorkspace();
+    const secretFile = join(outerDir, "secret.txt");
+    writeFileSync(secretFile, "TOP_SECRET_VALUE");
+    symlinkSync(secretFile, join(wsDir, "leak.md"));
+    symlinkSync(outerDir, join(wsDir, "outer-dir"));
+    writeFileSync(
+      join(wsDir, "index.html"),
+      `<!doctype html><html><body><a href="leak.md">leak</a><a href="outer-dir/secret.txt">secret</a></body></html>`,
+    );
+
+    const excerpts = readGroundedFileExcerpts(wsDir, ["leak.md", "outer-dir/secret.txt", "index.html"]);
+    expect(excerpts.map((e) => e.path)).toEqual(["index.html"]);
+
+    const l1 = await runL1DeterministicChecks({
+      cwd: wsDir,
+      replyText: "Updated `index.html`.",
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: [],
+      requireDiff: false,
+    });
+    expect(l1.passed).toBe(true);
+  });
+
+  it("discovers git executable from PATH ahead of fallback locations (D10)", () => {
+    const fakeBinDir = makeWorkspace();
+    const fakeGit = join(fakeBinDir, "git");
+    writeFileSync(fakeGit, "#!/bin/sh\nexit 0\n");
+    chmodSync(fakeGit, 0o755);
+    expect(resolveGitExecutable({ envPath: fakeBinDir, platform: "linux", bypassCache: true })).toBe(fakeGit);
+  });
+
+  it("retries once and degrades with explicit reason on auditor recovery, timeout, error, and unavailability (D11)", async () => {
+    const cwd = makeWorkspace();
+    const before = snapshotWorkspaceFiles(cwd);
+    writeFileSync(join(cwd, "ok.js"), "export const ok = 1;\n");
+
+    const recoverSpy = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("transient blip"))
+      .mockResolvedValueOnce({
+        text: '{"verdict":"pass","summary":"Recovered","checks":[],"gaps":[]}',
+        provider: "codex",
+      });
+    const recovered = await runVerificationPipeline({
+      botId: "b1",
+      mainThreadId: "m1",
+      tier: "full_signoff",
+      round: 1,
+      maxAutoFixRounds: 2,
+      cwd,
+      beforeSnapshot: before,
+      replyText: "Created `ok.js`.",
+      userRequirements: ["Build ok.js"],
+      acceptanceCriteria: [],
+      runIndependentAudit: recoverSpy,
+    });
+    expect(recoverSpy).toHaveBeenCalledTimes(2);
+    expect(recovered.verdict).toBe("pass");
+
+    const timeoutErr = new Error("request timed out");
+    timeoutErr.name = "TimeoutError";
+    const timeoutSpy = vi.fn().mockRejectedValue(timeoutErr);
+    const timedOut = await runVerificationPipeline({
+      botId: "b1",
+      mainThreadId: "m1",
+      tier: "full_signoff",
+      round: 1,
+      maxAutoFixRounds: 2,
+      cwd,
+      beforeSnapshot: before,
+      replyText: "Created `ok.js`.",
+      userRequirements: ["Build ok.js"],
+      acceptanceCriteria: [],
+      runIndependentAudit: timeoutSpy,
+    });
+    expect(timeoutSpy).toHaveBeenCalledTimes(2);
+    expect(timedOut.verdict).toBe("degraded");
+    expect(timedOut.degradedReason).toBe("auditor_timeout");
+
+    const errorSpy = vi.fn().mockRejectedValue(new Error("500 upstream"));
+    const errored = await runVerificationPipeline({
+      botId: "b1",
+      mainThreadId: "m1",
+      tier: "full_signoff",
+      round: 1,
+      maxAutoFixRounds: 2,
+      cwd,
+      beforeSnapshot: before,
+      replyText: "Created `ok.js`.",
+      userRequirements: ["Build ok.js"],
+      acceptanceCriteria: [],
+      runIndependentAudit: errorSpy,
+    });
+    expect(errored.verdict).toBe("degraded");
+    expect(errored.degradedReason).toBe("auditor_error");
+
+    const unavailable = await runVerificationPipeline({
+      botId: "b1",
+      mainThreadId: "m1",
+      tier: "full_signoff",
+      round: 1,
+      maxAutoFixRounds: 2,
+      cwd,
+      beforeSnapshot: before,
+      replyText: "Created `ok.js`.",
+      userRequirements: ["Build ok.js"],
+      acceptanceCriteria: [],
+    });
+    expect(unavailable.verdict).toBe("degraded");
+    expect(unavailable.degradedReason).toBe("auditor_unavailable");
   });
 });

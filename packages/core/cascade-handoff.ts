@@ -32,6 +32,7 @@ export interface CascadeHandoffPacket {
   originalUserGoal: string;
   acceptanceCriteria: string[];
   changedFiles: string[];
+  deletedFiles?: string[];
   diffStatSummary?: string;
   fileExcerpts: CascadeHandoffFileExcerpt[];
   failedChecks: VerificationCheckItem[];
@@ -157,10 +158,12 @@ export async function buildCascadeHandoffPacket(
   const cwd = input.cwd && existsSync(input.cwd) ? input.cwd : undefined;
 
   let changedFiles: string[] = [];
+  let deletedFiles: string[] = [];
   let hasRootGit = false;
   if (cwd) {
     const diff = await diffWorkspaceBaselineDetailed(input.baseline, cwd);
     changedFiles = diff.changedFiles.slice(0, MAX_HANDOFF_CHANGED_FILES);
+    deletedFiles = diff.deletedFiles.slice(0, MAX_HANDOFF_CHANGED_FILES);
     hasRootGit = diff.hasRootGit;
   }
 
@@ -205,6 +208,7 @@ export async function buildCascadeHandoffPacket(
     originalUserGoal: extractOriginalGoal(input.card, input.planAnchor, prefixes),
     acceptanceCriteria,
     changedFiles,
+    ...(deletedFiles.length > 0 ? { deletedFiles } : {}),
     ...(diffStatSummary ? { diffStatSummary } : {}),
     fileExcerpts: sanitizeExcerptList(rawExcerpts, prefixes),
     failedChecks,
@@ -273,6 +277,7 @@ function renderHandoffText(params: {
     "Resolve the failing verification items listed above.",
   );
   appendBulletSection(lines, "### Workspace Changed Files (since task start)", changedFiles);
+  appendBulletSection(lines, "### Workspace Deleted Files (since task start)", packet.deletedFiles ?? []);
   appendBulletSection(lines, "### Acceptance Criteria", criteria);
 
   if (goal) {

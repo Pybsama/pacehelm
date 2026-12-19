@@ -152,6 +152,7 @@ export interface SessionLifecycleDecision {
     | "enter_verifying"
     | "verify_rework"
     | "cascade_escalate"
+    | "audit_degraded"
     | "await_acceptance"
     | "accept_and_close"
     | "manual_verify"
@@ -178,9 +179,18 @@ export interface VerificationCheckItem {
   detail?: string;
 }
 
+export type VerificationVerdict = "pass" | "fail" | "degraded";
+
+export type VerificationDegradedReason =
+  | "auditor_unavailable"
+  | "auditor_timeout"
+  | "auditor_error"
+  | "auditor_malformed";
+
 export interface VerificationReport {
   tier: VerificationTier;
-  verdict: "pass" | "fail";
+  verdict: VerificationVerdict;
+  degradedReason?: VerificationDegradedReason;
   round: number;
   maxAutoFixRounds: number;
   auditorProvider: string;
@@ -273,6 +283,7 @@ export interface SessionLifecycleMetrics {
   isolatedCascadeSuccessCount?: number;
   verifyCheckpointPassCount?: number;
   verifyFullSignoffPassCount?: number;
+  verifyAuditDegradedCount?: number;
   verifyAutoReworkCount?: number;
   verifyUserAcceptedCount?: number;
   verifyUserReworkCount?: number;
@@ -290,6 +301,7 @@ export const EMPTY_LIFECYCLE_METRICS: SessionLifecycleMetrics = {
   isolatedCascadeSuccessCount: 0,
   verifyCheckpointPassCount: 0,
   verifyFullSignoffPassCount: 0,
+  verifyAuditDegradedCount: 0,
   verifyAutoReworkCount: 0,
   verifyUserAcceptedCount: 0,
   verifyUserReworkCount: 0,

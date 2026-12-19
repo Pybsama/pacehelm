@@ -119,7 +119,7 @@ export const DEFAULT_HARNESS_POLICY: HarnessPolicyBundle = {
     // xAI / Grok
     {
       id: "grok-4",
-      provider: "grok",
+      provider: "xai",
       tier: "flagship",
       contextWindow: 256_000,
       effortLevels: ["low", "medium", "high"],
@@ -127,7 +127,7 @@ export const DEFAULT_HARNESS_POLICY: HarnessPolicyBundle = {
     },
     {
       id: "grok-4-fast",
-      provider: "grok",
+      provider: "xai",
       tier: "fast",
       contextWindow: 256_000,
       effortLevels: ["low", "medium", "high"],

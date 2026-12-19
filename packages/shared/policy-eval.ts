@@ -120,9 +120,20 @@ function stripModelNamespace(normalizedId: string): string {
   const slashIdx = normalizedId.lastIndexOf("/");
   const afterSlash = slashIdx >= 0 ? normalizedId.slice(slashIdx + 1) : normalizedId;
   return afterSlash.replace(
-    /^(?:(?:us|eu|ap|global)\.)?(?:anthropic|openai|google|meta|mistral|amazon|cohere|deepseek)\./i,
+    /^(?:(?:us|eu|ap|global)\.)?(?:anthropic|openai|google|meta|mistral|amazon|cohere|deepseek|x-?ai|grok|qwen|zhipu|moonshot)\./i,
     "",
   );
+}
+
+/** Normalizes provider identifiers while preserving host-specific channel providers. */
+export function normalizeProviderName(provider?: string): string | null {
+  const norm = provider?.trim().toLowerCase();
+  if (!norm) return null;
+  if (norm === "grok" || norm === "x-ai" || norm === "xai") return "xai";
+  if (norm === "gemini" || norm === "google") return "google";
+  if (norm === "openai") return "openai";
+  if (norm === "anthropic") return "anthropic";
+  return norm;
 }
 
 const FAST_TIER_CUE_RE = /(?:^|[-_.])(?:hydrogen|luna|haiku|flash|mini|nano|lite|small|fast)(?:$|[-_.])/i;
@@ -181,6 +192,43 @@ export function modelVendor(id: string): string | null {
   return null;
 }
 
+function extractNamespaceProvider(normalizedId: string): string | null {
+  const slashIdx = normalizedId.lastIndexOf("/");
+  if (slashIdx < 0) return null;
+  const lastSeg = normalizedId.slice(0, slashIdx).split("/").filter(Boolean).pop();
+  return normalizeProviderName(lastSeg);
+}
+
+/** Returns true when two model IDs refer to the same canonical model across case, namespace, or `+priority`. */
+export function isSameModelId(a: string, b: string): boolean {
+  const na = normalizeModelId(a);
+  const nb = normalizeModelId(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (stripModelNamespace(na) !== stripModelNamespace(nb)) return false;
+  const prefA = extractNamespaceProvider(na);
+  const prefB = extractNamespaceProvider(nb);
+  if (prefA && prefB && prefA !== prefB) return false;
+  const va = modelVendor(a);
+  const vb = modelVendor(b);
+  return !va || !vb || va === vb;
+}
+
+/** Finds a catalog model entry by exact ID, normalized ID, or namespace-stripped vendor-safe match. */
+export function findCatalogModel(
+  catalogModels: readonly HarnessCatalogModel[] | undefined,
+  modelId: string,
+): HarnessCatalogModel | undefined {
+  if (!catalogModels || catalogModels.length === 0) return undefined;
+  const exact = catalogModels.find((c) => c.id === modelId);
+  if (exact) return exact;
+  const norm = normalizeModelId(modelId);
+  if (!norm) return undefined;
+  const byNorm = catalogModels.find((c) => normalizeModelId(c.id) === norm);
+  if (byNorm) return byNorm;
+  return catalogModels.find((c) => isSameModelId(c.id, modelId));
+}
+
 /** Looks up a model profile in the policy bundle by exact normalized ID or bare model name. */
 export function findPolicyProfile(policy: HarnessPolicyBundle, modelId: string): ModelTierProfile | undefined {
   const norm = normalizeModelId(modelId);
@@ -226,11 +274,19 @@ function matchesProviderBoundary(
   currentOpt: HarnessCatalogModel | undefined,
   currentVendor: string | null,
 ): boolean {
-  if (currentOpt?.provider || opt.provider) {
-    return opt.provider === currentOpt?.provider;
+  const curProv = normalizeProviderName(currentOpt?.provider);
+  const optProv = normalizeProviderName(opt.provider);
+  if (curProv && optProv) {
+    return optProv === curProv;
   }
-  const optVendor = modelVendor(opt.id);
-  return Boolean(currentVendor && optVendor && optVendor === currentVendor);
+  if (!curProv && !optProv) {
+    const optVendor = modelVendor(opt.id);
+    return Boolean(currentVendor && optVendor && optVendor === currentVendor);
+  }
+  if (!currentOpt && optProv) {
+    return Boolean(currentVendor && optProv === currentVendor);
+  }
+  return false;
 }
 
 function filterCrossBoundaryCandidates(params: {
@@ -247,8 +303,9 @@ function filterCrossBoundaryCandidates(params: {
     if (opt.custom) return false;
     if (!matchesProviderBoundary(opt, currentOpt, currentVendor)) return false;
     const optPriority = /\+priority$/i.test(opt.id);
+    const optNorm = normalizeModelId(opt.id);
     const priorityOk = hasPriority
-      ? optPriority || !catalogModels.some((c) => c.id === `${opt.id}+priority`)
+      ? optPriority || !catalogModels.some((c) => /\+priority$/i.test(c.id) && normalizeModelId(c.id) === optNorm)
       : !optPriority;
     if (!priorityOk) return false;
     const optWindow = opt.contextWindow ?? findPolicyProfile(policy, opt.id)?.contextWindow;
@@ -268,7 +325,7 @@ function selectCrossBoundaryModel(input: {
   const { policy, wantedTier, currentModel, tierHint, catalogModels, contextTokens, scope } = input;
   if (!catalogModels || catalogModels.length <= 1) return null;
 
-  const currentOpt = catalogModels.find((c) => c.id === currentModel);
+  const currentOpt = findCatalogModel(catalogModels, currentModel);
   if (currentOpt?.custom) return null;
 
   const currentInfo = resolveTierInfo(policy, currentModel, currentOpt?.tier, tierHint);
@@ -297,7 +354,7 @@ function selectCrossBoundaryModel(input: {
 
   const scored = candidates.map((opt) => {
     const info = resolveTierInfo(policy, opt.id, opt.tier);
-    const excludedDowngrade = info.profile?.excludeFromAutoDowngrade === true && opt.id !== currentModel;
+    const excludedDowngrade = info.profile?.excludeFromAutoDowngrade === true && !isSameModelId(opt.id, currentModel);
     const preferredIso = scope === "isolated_worker" && info.profile?.preferredForIsolated === true ? 1 : 0;
     return { opt, tier: info.tier, excludedDowngrade, preferredIso };
   });
@@ -315,7 +372,7 @@ function selectCrossBoundaryModel(input: {
       return da !== db ? da - db : TIER_RANK[b.tier] - TIER_RANK[a.tier];
     })[0];
 
-  if (!picked || picked.opt.id === currentModel) return null;
+  if (!picked || isSameModelId(picked.opt.id, currentModel)) return null;
   const pickedDist = Math.abs(TIER_RANK[picked.tier] - TIER_RANK[wantedTier]);
   const currentDist = Math.abs(TIER_RANK[currentInfo.tier] - TIER_RANK[wantedTier]);
   if (currentFitsContext && pickedDist >= currentDist) {
@@ -452,7 +509,7 @@ export function evaluateTurnExecutionPolicy(input: PolicyEvaluationInput): TurnE
     };
   }
 
-  const currentCatalogTier = input.catalogModels?.find((c) => c.id === input.currentModel)?.tier;
+  const currentCatalogTier = findCatalogModel(input.catalogModels, input.currentModel)?.tier;
   let targetModel = input.currentModel;
   let targetTier: ModelTier | undefined =
     resolveTierInfo(policy, input.currentModel, currentCatalogTier, input.tierHint).tier;
@@ -647,7 +704,7 @@ function selectCascadeTargetModel(params: {
     currentVendor,
     policy: params.policy,
     contextTokens: params.contextTokens,
-  }).filter((opt) => opt.id !== params.currentModel);
+  }).filter((opt) => !isSameModelId(opt.id, params.currentModel));
   if (candidates.length === 0) return null;
 
   const picked = candidates
@@ -723,7 +780,7 @@ export function selectCascadeEscalationPolicy(
   const catalog = input.catalogModels ?? [];
   const candidatePool = input.candidateModels ?? catalog;
   const currentCatalogOpt =
-    catalog.find((c) => c.id === currentModel) ?? candidatePool.find((c) => c.id === currentModel);
+    findCatalogModel(catalog, currentModel) ?? findCatalogModel(candidatePool, currentModel);
 
   const fromTier = resolveCascadeSourceTier({
     policy,

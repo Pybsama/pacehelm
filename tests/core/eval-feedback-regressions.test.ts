@@ -413,6 +413,7 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
     const dir = makeTempDir();
     const aliveWorkers = new Set<string>();
     const sentToWorkers: Array<{ workerThreadId: string; text: string }> = [];
+    const broadcasts: unknown[] = [];
     let sendShouldSucceed = true;
 
     const lc = createSessionLifecycle({
@@ -437,11 +438,13 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
       scheduleWarmCompact: () => {},
       interruptWorker: async () => {},
       replayWithPriorContext: async () => {},
-      broadcastLifecycle: () => {},
-      botIdForMainThread: () => "b1",
+      broadcastLifecycle: (ev) => {
+        broadcasts.push(ev);
+      },
+      botIdForMainThread: (tid) => (tid.startsWith("th-") ? "b1" : undefined),
       readBody: async () => ({}),
-      mayChat: () => true,
-      isOwnerOrAdmin: () => true,
+      mayChat: (auth, botId) => (auth as { allowBot?: string })?.allowBot !== `deny:${botId}`,
+      isOwnerOrAdmin: (auth) => Boolean((auth as { admin?: boolean })?.admin),
     });
 
     // Seed dead running card and dead verifying card (simulating persisted state.json across server restart).
@@ -480,26 +483,56 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
     });
     aliveWorkers.add("w-live-run");
 
-    // GET /state heals dead verifying card immediately, while preserving genuinely live worker.
-    let stateStatus = 0;
-    let stateBody: { snapshot?: { phase?: string; isolatedTask?: { status?: string } } } = {};
-    await lc.handleRoute({
-      req: {} as IncomingMessage,
-      res: {} as ServerResponse,
-      path: "/api/ext/session-lifecycle/state",
-      url: new URL("http://127.0.0.1/api/ext/session-lifecycle/state?threadId=th-dead-verify"),
-      method: "GET",
-      auth: { admin: true },
-      json: (_r, s, b) => {
-        stateStatus = s;
-        stateBody = b as typeof stateBody;
-        return true;
-      },
-      pass: Symbol("pass"),
-    });
-    expect(stateStatus).toBe(200);
-    expect(stateBody.snapshot?.phase).toBe("awaiting_fix");
-    expect(stateBody.snapshot?.isolatedTask?.status).toBe("stopped");
+    // D13: GET /state is strictly read-only (no dead-worker mutation or SSE broadcast side effects).
+    broadcasts.length = 0;
+    const invokeState = async (urlStr: string, auth: unknown) => {
+      let status = 0;
+      let body: { snapshot?: { phase?: string; isolatedTask?: { status?: string } }; error?: string } = {};
+      await lc.handleRoute({
+        req: {} as IncomingMessage,
+        res: {} as ServerResponse,
+        path: new URL(`http://127.0.0.1${urlStr}`).pathname,
+        url: new URL(`http://127.0.0.1${urlStr}`),
+        method: "GET",
+        auth,
+        json: (_r, s, b) => {
+          status = s;
+          body = b as typeof body;
+          return true;
+        },
+        pass: Symbol("pass"),
+      });
+      return { status, body };
+    };
+
+    const readOnlyRes = await invokeState("/api/ext/session-lifecycle/state?threadId=th-dead-verify", { admin: true });
+    expect(readOnlyRes.status).toBe(200);
+    expect(readOnlyRes.body.snapshot?.phase).toBe("verifying");
+    expect(readOnlyRes.body.snapshot?.isolatedTask?.status).toBe("verifying");
+    expect(lc.store.getThread("th-dead-verify").phase).toBe("verifying");
+    expect(broadcasts).toHaveLength(0);
+
+    // D13 auth & IDOR negative matrix on GET /state and GET /api/ext/feature-eval/assignments.
+    expect((await invokeState("/api/ext/session-lifecycle/state?threadId=th-dead-verify", null)).status).toBe(403);
+    expect((await invokeState("/api/ext/session-lifecycle/state?threadId=th-dead-verify", undefined)).status).toBe(403);
+    expect(
+      (await invokeState("/api/ext/session-lifecycle/state?botId=b1", { admin: false, allowBot: "deny:b1" })).status,
+    ).toBe(403);
+    expect(
+      (await invokeState("/api/ext/session-lifecycle/state?botId=b2&threadId=th-dead-verify", { admin: true })).status,
+    ).toBe(400);
+    expect(
+      (await invokeState("/api/ext/session-lifecycle/state?threadId=unknown-thread", { admin: false })).status,
+    ).toBe(403);
+    expect((await invokeState("/api/ext/session-lifecycle/state", { admin: false })).status).toBe(403);
+    expect((await invokeState("/api/ext/session-lifecycle/state", { admin: true })).status).toBe(200);
+    expect((await invokeState("/api/ext/feature-eval/assignments", null)).status).toBe(403);
+    expect((await invokeState("/api/ext/feature-eval/assignments", undefined)).status).toBe(403);
+
+    // Dead verifying card heals cleanly via reconcileAllDeadWorkers() / start().
+    lc.engine.reconcileAllDeadWorkers((tid) => (tid.startsWith("th-") ? "b1" : undefined));
+    expect(lc.store.getThread("th-dead-verify").phase).toBe("awaiting_fix");
+    expect(lc.store.getThread("th-dead-verify").isolatedTask?.status).toBe("stopped");
 
     // Live worker remains guarded read-only.
     const liveConcurrent = await lc.beforeUserTurn({ botId: "b1", threadId: "th-live-run", text: "继续啊" });
@@ -597,6 +630,10 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
       }),
       getWorkspaceDir: () => workspaceDir,
       hasWorkspaceDiff: () => false,
+      runIndependentAudit: async () => ({
+        text: '{"verdict":"pass","summary":"Audit complete","checks":[],"gaps":[]}',
+        provider: "codex",
+      }),
       startFresh: () => null,
       spawnEphemeralWorker: async ({ onWorkerCreated }) => {
         onWorkerCreated?.("w-tel-1");

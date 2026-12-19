@@ -304,7 +304,7 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
     };
 
     const enKeys = Object.keys(diskPacks.en);
-    expect(enKeys).toHaveLength(133);
+    expect(enKeys).toHaveLength(135);
 
     for (const locale of SUPPORTED_LIFECYCLE_LOCALES) {
       const pack = diskPacks[locale];
@@ -530,6 +530,44 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
       // Silence unused type import guard while ensuring LifecycleLocaleKey compiles
       const sampleKey: LifecycleLocaleKey = "isolated.dismiss";
       expect(sampleKey).toBe("isolated.dismiss");
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it("renders amber degraded-audit state across en, zh-Hans, and zh-Hant (D11)", async () => {
+    const host = createLocaleHostMount("en");
+    try {
+      const degradedSnapshot = buildI18nSnapshot({
+        threadId: "t-degraded",
+        dividerMessageId: "div-degraded",
+        deciderModel: "edge-decider",
+        routeModel: "gpt-4.1",
+      });
+      degradedSnapshot.isolatedTask.verificationReport = {
+        ...degradedSnapshot.isolatedTask.verificationReport,
+        verdict: "degraded" as unknown as "pass",
+        degradedReason: "auditor_timeout",
+      } as typeof degradedSnapshot.isolatedTask.verificationReport;
+
+      setThreadLifecycleSnapshot(degradedSnapshot);
+      await host.render(createElement(IsolatedTaskCard, { botId: "b1", threadId: "t-degraded" }));
+
+      const card = host.container.querySelector('[data-testid="isolated-task-card"]');
+      expect(card?.getAttribute("data-verdict")).toBe("degraded");
+      expect(card?.textContent).toContain("Needs manual review · Audit unavailable");
+      const hint = host.container.querySelector('[data-testid="isolated-acceptance-hint"]');
+      expect(hint?.className).toContain("text-amber-500");
+      expect(hint?.className).not.toContain("text-emerald-500");
+      expect(hint?.textContent).toContain("independent L2 audit did not complete");
+
+      await host.switchLocale("zh-Hans");
+      expect(card?.textContent).toContain("待人工核验 · 独立审计未完成");
+      expect(hint?.textContent).toContain("L2 独立审计未完成");
+
+      await host.switchLocale("zh-Hant");
+      expect(card?.textContent).toContain("待人工核對 · 獨立稽核未完成");
+      expect(hint?.textContent).toContain("L2 獨立稽核未完成");
     } finally {
       await host.dispose();
     }

@@ -8,9 +8,13 @@ import {
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
 import {
   evaluateTurnExecutionPolicy,
+  findCatalogModel,
   findPolicyProfile,
   inferTierFromName,
+  isSameModelId,
   modelVendor,
+  normalizeProviderName,
+  selectCascadeEscalationPolicy,
   type PolicyEvaluationInput,
 } from "../../packages/shared/policy-eval.ts";
 
@@ -494,5 +498,60 @@ describe("shared contracts and dual-axis policy evaluation", () => {
       ],
     });
     expect(parsed.success).toBe(true);
+  });
+
+  it("normalizes model IDs and provider aliases across cross-boundary routing and cascade (D6)", () => {
+    expect(normalizeProviderName("grok")).toBe("xai");
+    expect(normalizeProviderName("X-AI")).toBe("xai");
+    expect(normalizeProviderName("gemini")).toBe("google");
+    expect(normalizeProviderName("codex")).toBe("codex");
+    expect(isSameModelId("openai/GPT-4.1+priority", "gpt-4.1")).toBe(true);
+    expect(isSameModelId("x-ai/grok-4", "grok-4")).toBe(true);
+    expect(isSameModelId("anthropic/claude-sonnet-4-5", "openai/claude-sonnet-4-5")).toBe(false);
+
+    const grokDefault = DEFAULT_HARNESS_POLICY.models.find((m) => m.id === "grok-4");
+    const grokFastDefault = DEFAULT_HARNESS_POLICY.models.find((m) => m.id === "grok-4-fast");
+    expect(grokDefault?.provider).toBe("xai");
+    expect(grokFastDefault?.provider).toBe("xai");
+
+    const catalog = [
+      { id: "grok-4-fast", provider: "grok", tier: "fast" as const, effortLevels: ["low", "high"] },
+      { id: "grok-4", provider: "xai", tier: "flagship" as const, effortLevels: ["low", "medium", "high"] },
+      { id: "claude-opus-4-5", provider: "anthropic", tier: "flagship" as const, effortLevels: ["high"] },
+    ];
+    expect(findCatalogModel(catalog, "XAI/grok-4+priority")?.id).toBe("grok-4");
+
+    const escalated = selectCascadeEscalationPolicy({
+      policy: DEFAULT_HARNESS_POLICY,
+      driverKind: "grokAgent",
+      currentModel: "x-ai/Grok-4-Fast",
+      catalogModels: catalog,
+    });
+    expect(escalated?.toModel).toBe("grok-4");
+    expect(escalated?.toTier).toBe("flagship");
+
+    const sameTierNormalized = evaluateTurnExecutionPolicy({
+      policy: DEFAULT_HARNESS_POLICY,
+      phase: "executing_isolated",
+      planReadOnly: false,
+      scope: "isolated_worker",
+      difficulty: "deep_reasoning",
+      difficultyP: 0.92,
+      driverKind: "grokAgent",
+      currentModel: "xai/GROK-4+priority",
+      catalogModels: catalog,
+    });
+    expect(sameTierNormalized.modelOverride).toBeUndefined();
+
+    const blockedCrossProvider = selectCascadeEscalationPolicy({
+      policy: DEFAULT_HARNESS_POLICY,
+      driverKind: "codex",
+      currentModel: "gpt-4.1",
+      catalogModels: [
+        { id: "gpt-4.1", provider: "codex", tier: "balanced" },
+        { id: "claude-opus-4-5", provider: "anthropic", tier: "flagship" },
+      ],
+    });
+    expect(blockedCrossProvider).toBeNull();
   });
 });
