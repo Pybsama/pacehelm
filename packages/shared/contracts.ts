@@ -56,9 +56,9 @@ export type {
   VerificationTier,
 } from "./policy-schema.ts";
 
-export type PaceGatePolicyBundle = import("./policy-schema.ts").HarnessPolicyBundle;
-export type PaceGateTurnExecutionPolicy = TurnExecutionPolicy;
-export type PaceGateTelemetryEvent = import("./policy-schema.ts").HarnessTelemetryEvent;
+export type PaceHelmPolicyBundle = import("./policy-schema.ts").HarnessPolicyBundle;
+export type PaceHelmTurnExecutionPolicy = TurnExecutionPolicy;
+export type PaceHelmTelemetryEvent = import("./policy-schema.ts").HarnessTelemetryEvent;
 
 export const LIFECYCLE_PHASES = [
   "direct",
@@ -323,7 +323,7 @@ export interface HarnessCatalogModel {
   variants?: ReadonlyArray<{ id: string; label?: string }>;
 }
 
-export type PaceGateCatalogModel = HarnessCatalogModel;
+export type PaceHelmCatalogModel = HarnessCatalogModel;
 
 export interface HarnessThreadRuntimeContext {
   driverKind: string;
@@ -347,7 +347,7 @@ export interface HarnessThreadRuntimeContext {
   catalogModels?: readonly HarnessCatalogModel[];
 }
 
-export type PaceGateThreadRuntimeContext = HarnessThreadRuntimeContext;
+export type PaceHelmThreadRuntimeContext = HarnessThreadRuntimeContext;
 
 export interface RetryModelSelection {
   instanceId: string;
@@ -380,7 +380,7 @@ export type RetryReadOnlyReplyResult =
 
 /**
  * Clean, minimal boundary contract every host runtime (desktop, server, CLI, or mobile)
- * implements once so PaceGate stays decoupled and independently upgradeable.
+ * implements once so PaceHelm stays decoupled and independently upgradeable.
  */
 export interface HarnessHostAdapter {
   getAuthContext(): {
@@ -445,7 +445,7 @@ export interface HarnessHostAdapter {
   }): void;
 }
 
-export type PaceGateHostAdapter = HarnessHostAdapter;
+export type PaceHelmHostAdapter = HarnessHostAdapter;
 
 export interface FeatureEvalAssignment {
   featureKey: string;
@@ -606,7 +606,7 @@ function redactCloudAndProviderTokens(text: string): string {
     .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, "[REDACTED_KEY]")
     .replace(/\bhf_[A-Za-z0-9]{20,}\b/g, "[REDACTED_KEY]")
     .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, "[REDACTED_KEY]")
-    .replace(/\b(?:pg|tok|key)_[a-z0-9._+-]{12,}\b/gi, "[REDACTED_TOKEN]");
+    .replace(/\b(?:ph|pg|tok|key)_[a-z0-9._+-]{12,}\b/gi, "[REDACTED_TOKEN]");
 }
 
 function redactJsonSecretValues(text: string): string {

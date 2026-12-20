@@ -1,11 +1,11 @@
 import { DEFAULT_CASCADE_POLICY, type HarnessPolicyBundle } from "./policy-schema.ts";
 
 /**
- * Default dual-axis PaceGate routing and verification policy across public AI provider tiers.
+ * Default dual-axis PaceHelm routing and verification policy across public AI provider tiers.
  * Can be overridden at runtime via JSON or edge KV without rebuilding host clients.
  */
 export const DEFAULT_HARNESS_POLICY: HarnessPolicyBundle = {
-  version: "pacegate-default-v1",
+  version: "pacehelm-default-v1",
   updatedAt: 1796709600000,
   thresholds: {
     clarifyMinConfidence: 0.65,
@@ -153,4 +153,4 @@ export const DEFAULT_HARNESS_POLICY: HarnessPolicyBundle = {
   },
 };
 
-export const DEFAULT_PACEGATE_POLICY = DEFAULT_HARNESS_POLICY;
+export const DEFAULT_PACEHELM_POLICY = DEFAULT_HARNESS_POLICY;

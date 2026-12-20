@@ -1,6 +1,6 @@
-# Contributing to PaceGate
+# Contributing to PaceHelm
 
-Thank you for your interest in contributing to **PaceGate**!
+Thank you for your interest in contributing to **PaceHelm**!
 
 ## Development Setup
 
@@ -15,7 +15,7 @@ pnpm check
 
 `pnpm check` runs:
 1. `oxlint --deny-warnings` across `cloud`, `packages`, `examples`, `scripts`, and `tests`
-2. TypeScript checks (`tsconfig.server.json`, `tsconfig.ui.json`, and `@pacegate/cloud`)
+2. TypeScript checks (`tsconfig.server.json`, `tsconfig.ui.json`, and `@pacehelm/cloud`)
 3. Vitest suites (`tests/shared`, `tests/core`, `tests/react-ui`, `tests/examples`, `cloud/test`)
 4. Distribution build & tarball consumer smoke test (`pnpm build` and `pnpm pack:smoke`)
 5. Zero-cloud standalone demo (`node examples/minimal-agent/demo.ts`)
@@ -26,7 +26,7 @@ pnpm check
 
 - **`packages/shared/` must remain runtime-agnostic**: import only `zod` and sibling `packages/shared/` modules. Never import `node:*` or reference browser DOM globals (`window`, `document`).
 - **Keep `erasableSyntaxOnly: true` compatible**: avoid TypeScript `enum`, `namespace`, or parameter properties so Node 22+ executes `.ts` modules directly without a build step.
-- **No host-specific secrets or environment IDs**: keep `cloud/wrangler.example.jsonc` as a placeholder template and accept host-specific policies/endpoints via adapter injection (`createPaceGateHost`, `defaultPolicy`).
+- **No host-specific secrets or environment IDs**: keep `cloud/wrangler.example.jsonc` as a placeholder template and accept host-specific policies/endpoints via adapter injection (`createPaceHelmHost`, `defaultPolicy`).
 
 ## Pull Request Checklist
 

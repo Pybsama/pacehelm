@@ -130,4 +130,4 @@ export function HarnessModelMenuRow({
   return row;
 }
 
-export const PaceGateModelMenuRow = HarnessModelMenuRow;
+export const PaceHelmModelMenuRow = HarnessModelMenuRow;

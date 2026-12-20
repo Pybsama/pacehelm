@@ -7,8 +7,8 @@ import { collectSessionLifecycleContext, FeatureEvalClient } from "../../package
 import {
   createSessionLifecycle,
   FEATURE_EVAL_ASSIGNMENTS_PATH,
-  PACEGATE_LIFECYCLE_EXT_ROUTES,
-  PACEGATE_LIFECYCLE_READ_EXT_ROUTES,
+  PACEHELM_LIFECYCLE_EXT_ROUTES,
+  PACEHELM_LIFECYCLE_READ_EXT_ROUTES,
 } from "../../packages/core/index.ts";
 import { SessionLifecycleJudgeClient } from "../../packages/core/judge-client.ts";
 import { FULL_SIGNOFF_HINT_RE, resolveVerificationTier } from "../../packages/core/layer0-signals.ts";
@@ -32,7 +32,7 @@ import { createBaseLifecycleDeps } from "./lifecycle-test-helpers.ts";
 const createdDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "pacegate-eval-reg-"));
+  const dir = mkdtempSync(join(tmpdir(), "pacehelm-eval-reg-"));
   createdDirs.push(dir);
   return dir;
 }
@@ -968,10 +968,10 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
   });
 
   it("exposes feature-eval assignments in route allowlists, gates ?refresh=1 to admins, and coalesces concurrent fetches (NEW-P1-3)", async () => {
-    expect(PACEGATE_LIFECYCLE_READ_EXT_ROUTES).toContain(FEATURE_EVAL_ASSIGNMENTS_PATH);
-    expect(PACEGATE_LIFECYCLE_READ_EXT_ROUTES).toHaveLength(3);
-    expect(PACEGATE_LIFECYCLE_EXT_ROUTES).toContain(FEATURE_EVAL_ASSIGNMENTS_PATH);
-    expect(PACEGATE_LIFECYCLE_EXT_ROUTES).toHaveLength(12);
+    expect(PACEHELM_LIFECYCLE_READ_EXT_ROUTES).toContain(FEATURE_EVAL_ASSIGNMENTS_PATH);
+    expect(PACEHELM_LIFECYCLE_READ_EXT_ROUTES).toHaveLength(3);
+    expect(PACEHELM_LIFECYCLE_EXT_ROUTES).toContain(FEATURE_EVAL_ASSIGNMENTS_PATH);
+    expect(PACEHELM_LIFECYCLE_EXT_ROUTES).toHaveLength(12);
 
     let upstreamCalls = 0;
     let releaseFirst!: () => void;
@@ -1065,7 +1065,7 @@ describe("Evaluation feedback regressions (routing, verification, self-healing, 
     }
   });
 
-  it("prevents a slower non-forced getAssignments(false) from overwriting a newer forceRefresh cache (Harbor QA P2-1)", async () => {
+  it("prevents a slower non-forced getAssignments(false) from overwriting a newer forceRefresh cache", async () => {
     let calls = 0;
     let releaseSlow!: () => void;
     const slowGate = new Promise<void>((resolve) => {

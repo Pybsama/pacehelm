@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  createPaceGateHost,
+  createPaceHelmHost,
   createSessionLifecycle,
-  PACEGATE_LIFECYCLE_EXT_ROUTES,
-  PACEGATE_LIFECYCLE_READ_EXT_ROUTES,
+  PACEHELM_LIFECYCLE_EXT_ROUTES,
+  PACEHELM_LIFECYCLE_READ_EXT_ROUTES,
   SESSION_LIFECYCLE_LOCAL_USAGE_PATH,
 } from "../../packages/core/index.ts";
 import { SessionLifecycleStore } from "../../packages/core/state-store.ts";
@@ -22,14 +22,14 @@ import {
   makeEmptyLocalUsageSnapshot,
 } from "./lifecycle-test-helpers.ts";
 
-const tempDirs = createTempDirTracker("pacegate-stage2-");
+const tempDirs = createTempDirTracker("pacehelm-stage2-");
 
 afterEach(() => {
   tempDirs.cleanup();
 });
 
 async function invokeHostGet(
-  host: ReturnType<typeof createPaceGateHost>,
+  host: ReturnType<typeof createPaceHelmHost>,
   pathWithQuery: string,
   auth: unknown,
 ) {
@@ -285,9 +285,9 @@ describe("Stage 2 control plane: bot overrides, clearOverride, local-usage & eva
   });
 
   it("exposes local-usage read route, validates auth & instanceId hygiene, and ignores extra query params", async () => {
-    expect(PACEGATE_LIFECYCLE_READ_EXT_ROUTES).toContain("/api/ext/session-lifecycle/state");
-    expect(PACEGATE_LIFECYCLE_READ_EXT_ROUTES).toContain(SESSION_LIFECYCLE_LOCAL_USAGE_PATH);
-    expect(PACEGATE_LIFECYCLE_EXT_ROUTES).toContain(SESSION_LIFECYCLE_LOCAL_USAGE_PATH);
+    expect(PACEHELM_LIFECYCLE_READ_EXT_ROUTES).toContain("/api/ext/session-lifecycle/state");
+    expect(PACEHELM_LIFECYCLE_READ_EXT_ROUTES).toContain(SESSION_LIFECYCLE_LOCAL_USAGE_PATH);
+    expect(PACEHELM_LIFECYCLE_EXT_ROUTES).toContain(SESSION_LIFECYCLE_LOCAL_USAGE_PATH);
 
     const now = 1_800_000_000_000;
     const snapshots: InstanceLocalUsageSnapshot[] = [
@@ -356,7 +356,7 @@ describe("Stage 2 control plane: bot overrides, clearOverride, local-usage & eva
       broadcastLifecycle: () => {},
     };
 
-    const host = createPaceGateHost({
+    const host = createPaceHelmHost({
       dataDir: tempDirs.makeTempDir(),
       adapter,
       botIdForMainThread: () => "bot-1",

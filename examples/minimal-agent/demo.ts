@@ -9,7 +9,7 @@ import {
 import { evaluateOptimalThinking, type ThinkingEvalSample } from "../../packages/shared/index.ts";
 
 async function main(): Promise<void> {
-  const rootDir = mkdtempSync(path.join(tmpdir(), "pacegate-demo-"));
+  const rootDir = mkdtempSync(path.join(tmpdir(), "pacehelm-demo-"));
   const dataDir = path.join(rootDir, "data");
   const workspaceDir = path.join(rootDir, "workspace");
   mkdirSync(workspaceDir, { recursive: true });

@@ -178,15 +178,15 @@ export const SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH = "/api/ext/session-lifecyc
 export const SESSION_LIFECYCLE_LOCAL_USAGE_PATH = "/api/ext/session-lifecycle/local-usage" as const;
 export const FEATURE_EVAL_ASSIGNMENTS_PATH = "/api/ext/feature-eval/assignments" as const;
 
-/** Read-only PaceGate lifecycle extension route paths exposed for proxy allowlists. */
-export const PACEGATE_LIFECYCLE_READ_EXT_ROUTES: readonly string[] = [
+/** Read-only PaceHelm lifecycle extension route paths exposed for proxy allowlists. */
+export const PACEHELM_LIFECYCLE_READ_EXT_ROUTES: readonly string[] = [
   "/api/ext/session-lifecycle/state",
   SESSION_LIFECYCLE_LOCAL_USAGE_PATH,
   FEATURE_EVAL_ASSIGNMENTS_PATH,
 ] as const;
 
-/** Canonical stateless PaceGate lifecycle & evaluation extension route paths. */
-export const PACEGATE_LIFECYCLE_EXT_ROUTES: readonly string[] = [
+/** Canonical stateless PaceHelm lifecycle & evaluation extension route paths. */
+export const PACEHELM_LIFECYCLE_EXT_ROUTES: readonly string[] = [
   "/api/ext/session-lifecycle/state",
   "/api/ext/session-lifecycle/toggle",
   "/api/ext/session-lifecycle/skip-clarify",

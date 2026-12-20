@@ -5,7 +5,7 @@ import type { ModelTier, RoutingStrategy, TaskDifficulty } from "./policy-schema
 export const ROUTE_BILLING_KINDS = ["subscription", "pay_per_use", "free", "unknown"] as const;
 export type RouteBillingKind = (typeof ROUTE_BILLING_KINDS)[number];
 
-/** Provider-agnostic route candidate metadata consumed by the stateless PaceGate scorer. */
+/** Provider-agnostic route candidate metadata consumed by the stateless PaceHelm scorer. */
 export interface RouteCandidate {
   routeKey: string;
   instanceId: string;

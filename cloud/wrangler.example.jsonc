@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "pacegate-cloud",
+  "name": "pacehelm-cloud",
   "main": "src/index.ts",
   "account_id": "YOUR_CLOUDFLARE_ACCOUNT_ID",
   "compatibility_date": "2026-08-25",
@@ -15,20 +15,20 @@
     "HARNESS_STATE_BACKEND": "do"
   },
   // Required secrets (configure via `wrangler secret put <NAME>`, never commit values):
-  // - HARNESS_HMAC_SECRET: shared secret for HMAC-SHA256 gateway-signed calls (`x-pacegate-{ts,sig}`)
-  // - PACEGATE_API_KEY (or comma-separated PACEGATE_API_TOKENS): optional direct Bearer token auth
+  // - HARNESS_HMAC_SECRET: shared secret for HMAC-SHA256 gateway-signed calls (`x-pacehelm-{ts,sig}`)
+  // - PACEHELM_API_KEY (or comma-separated PACEHELM_API_TOKENS): optional direct Bearer token auth
   "durable_objects": {
     "bindings": [
       {
         "name": "HARNESS_STATE_DO",
-        "class_name": "PaceGateStateDO"
+        "class_name": "PaceHelmStateDO"
       }
     ]
   },
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["PaceGateStateDO"]
+      "new_sqlite_classes": ["PaceHelmStateDO"]
     }
   ],
   "kv_namespaces": [

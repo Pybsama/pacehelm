@@ -4,7 +4,7 @@ This directory provides a schema-validated, zero-cloud benchmark harness for com
 
 1. **Fixed Flagship** — Single flagship model throughout the thread (retains warm prefix cache across turns).
 2. **Stateless Mid-Thread Router** — Swaps model tiers mid-thread, invalidating Prompt KV-Caches (`cacheBustEvents`) and counting blind full-prompt retries executed after workspace writes (`dirtyWorkspaceRetryEvents`).
-3. **PaceGate Cache-Safe** — Keeps the primary model fixed on `main_thread` turns (Axis A: KV-cache preserved) and performs tier changes only at clean `isolated_worker` / `cascade_worker` boundaries (Axis B).
+3. **PaceHelm Cache-Safe** — Keeps the primary model fixed on `main_thread` turns (Axis A: KV-cache preserved) and performs tier changes only at clean `isolated_worker` / `cascade_worker` boundaries (Axis B).
 
 ## Provenance Policy (Strict)
 
@@ -36,6 +36,6 @@ For each turn with `promptTokens`, `stablePrefixTokens`, and `outputTokens`:
   - `cost = (uncached * inputUsdPer1M + cachedTokens * cachedInputUsdPer1M + outputTokens * outputUsdPer1M) / 1e6`
 - **Cache bust (mid-thread model swap or clean-boundary worker start)**: `cachedTokens = 0`, so the entire prompt is billed at `inputUsdPer1M`.
 - **Dirty workspace retries (`dirtyWorkspaceRetryEvents`)**: Increments when `statelessBlindRetry: true` occurs on a turn with `hasWorkspaceSideEffect: true` or on any subsequent turn after a prior workspace write in the same session.
-- **Session model attribution (`benchmarkRouting`)**: Attributes each PaceGate session to its highest escalated model tier (`flagship > balanced > fast`; ties favor worker boundaries over `main_thread`, then later turns) so Axis A+B sessions (`main_thread -> isolated_worker -> main_thread`) are scored accurately.
+- **Session model attribution (`benchmarkRouting`)**: Attributes each PaceHelm session to its highest escalated model tier (`flagship > balanced > fast`; ties favor worker boundaries over `main_thread`, then later turns) so Axis A+B sessions (`main_thread -> isolated_worker -> main_thread`) are scored accurately.
 
-The harness also passes session summaries directly into PaceGate's shared `evaluateOptimalThinking()` (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`) and `benchmarkRouting()` (`Gain@R`, `Gain@B`, `Gap@O`) evaluators.
+The harness also passes session summaries directly into PaceHelm's shared `evaluateOptimalThinking()` (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`) and `benchmarkRouting()` (`Gain@R`, `Gain@B`, `Gap@O`) evaluators.

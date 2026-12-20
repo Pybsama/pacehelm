@@ -107,7 +107,7 @@ export {
   type GroupManagedRoutingControlProps,
   type GroupManagedRoutingValue,
 } from "./GroupManagedRoutingControl";
-export { HarnessModelMenuRow, PaceGateModelMenuRow } from "./HarnessModelMenuRow";
+export { HarnessModelMenuRow, PaceHelmModelMenuRow } from "./HarnessModelMenuRow";
 export {
   formatCooldownDuration,
   LocalUsageSummaryRow,

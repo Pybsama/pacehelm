@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **PaceGate** are documented in this file.
+All notable changes to **PaceHelm** (formerly PaceGate) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Historical entries below `0.3.0` summarize pre-release milestones merged to `main` prior to the first GitHub Release; no release date is claimed until a tag is formally published.
 
@@ -8,8 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). His
 
 Prepared for the upcoming **`v0.3.0`** GitHub Release (date TBD upon formal release approval) and repository onboarding improvements.
 
+### Changed
+- **Renamed project to PaceHelm (`@pacehelm/core` / `@pacehelm/cloud`)**: Renamed repository/package identity from `pacegate` to `vincent-lxc/pacehelm` (`@pacehelm/core` with root `"."` export and `publishConfig.access = "public"`, keeping `version: "0.1.0"` until formal release), renamed public `PaceGate*` symbols to `PaceHelm*`, retained backward-compatible `PaceGateStateDO` export aliases and dual `x-pacehelm-{ts,sig,seam}` / `x-pacegate-{ts,sig,seam}` transition headers (mixed pairs rejected fail-closed), added dual-header CORS allowlisting, refreshed `assets/pacehelm-*.{svg,gif}`, and added `.github/workflows/publish-npm.yml` for npm OIDC trusted publishing.
+
 ### Added
-- **Phase 1 launch assets**: Light/dark side-by-side comparison SVGs (`assets/pacegate-contrast-{light,dark}.svg`), a compact terminal walkthrough GIF generated from `pnpm example`, root `llms.txt` for agent discovery, and this `CHANGELOG.md`.
+- **Phase 1 launch assets**: Light/dark side-by-side comparison SVGs (`assets/pacehelm-contrast-{light,dark}.svg`), a compact terminal walkthrough GIF generated from `pnpm example`, root `llms.txt` for agent discovery, and this `CHANGELOG.md`.
 - **Stateful Cascade escalation (`#16`)**: Redacted, baseline-grounded handoff packet builder (`packages/core/cascade-handoff.ts`), bounded escalation from `fast`/`balanced` L1/L2 quality failures to a fresh `flagship` isolated worker without invalidating main-thread Prompt KV-Caches, and capability-gated cascade telemetry (`cascaded`, `cascadeSucceeded`).
 - **Offline quota headroom routing (`#11`)**: `headroom` dynamic selection in `replayQuota` with per-window integer `reserve` protection for `critical` tasks, optional relative cost penalties, and expanded `examples/minimal-agent/replay.ts`.
 
@@ -35,6 +38,6 @@ Merged to `main` prior to GitHub Releases.
 Merged to `main` prior to GitHub Releases.
 
 ### Added
-- **Core open-source harness**: Stateful lifecycle state machine (`clarifying`, `isolated`, `verifying`, `awaiting_acceptance`), cache-safe dual-axis compute allocator, L0/L1/L2 verification loop, zero-cloud local mode, optional Cloudflare Worker (`@pacegate/cloud`), `OptimalThinkingBench` evaluator (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`), and `examples/minimal-agent/demo.ts`.
+- **Core open-source harness**: Stateful lifecycle state machine (`clarifying`, `isolated`, `verifying`, `awaiting_acceptance`), cache-safe dual-axis compute allocator, L0/L1/L2 verification loop, zero-cloud local mode, optional Cloudflare Worker (`@pacehelm/cloud`), `OptimalThinkingBench` evaluator (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`), and `examples/minimal-agent/demo.ts`.
 - **Hardening & i18n (`#2`–`#7`)**: Brownfield read-only planning, isolated worker interruption and `beforeUserTurn` concurrency hardening, multi-repo verification baselines, restart self-healing, `zh-Hant` Tier-1 locale normalization, dynamic model/vendor/tier inference, and separation of `infraFailed` from `underthinking` in telemetry.
 - **CI & Docs (`#1`, `#8`, `#9`)**: Added GitHub Actions `CI / check` workflow, rewrote bilingual READMEs, and documented research citations (`RouteLLM`, `FrugalGPT`, `LLMRouterBench`, `Adaptive LLM Routing under Budget Constraints`, `OptimalThinkingBench`).

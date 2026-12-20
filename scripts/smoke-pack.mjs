@@ -292,7 +292,13 @@ function runTscCheck(consumerDir, mode, configObj, pkgName) {
 function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const pkgName = String(pkg.name);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pacegate-pack-smoke-"));
+  if (pkgName !== "@pacehelm/core") {
+    throw new Error(`Expected package.json name "@pacehelm/core", got ${JSON.stringify(pkgName)}`);
+  }
+  if (!pkg.exports?.["."]) {
+    throw new Error('Expected package.json exports["."] root entrypoint.');
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pacehelm-pack-smoke-"));
   try {
     const packedOut = execFileSync(
       process.execPath,
@@ -323,23 +329,47 @@ function main() {
 
     fs.writeFileSync(
       path.join(consumerDir, "package.json"),
-      JSON.stringify({ name: "pacegate-smoke-consumer", private: true, type: "module" }, null, 2),
+      JSON.stringify({ name: "pacehelm-smoke-consumer", private: true, type: "module" }, null, 2),
       "utf8",
     );
 
-    // 1. Native Node >= 22 ESM runtime import smoke test across all 3 public subpaths.
+    // 1. Native Node >= 22 ESM runtime import smoke test across all 4 public entrypoints (root + 3 subpaths).
     const runtimeScript = `
 import assert from "node:assert/strict";
-import { benchmarkRouting, evaluateOptimalThinking, replayQuota } from ${JSON.stringify(`${pkgName}/shared`)};
-import { createPaceGateHost, SessionLifecycleEngine } from ${JSON.stringify(`${pkgName}/core`)};
-import { ClarifyingBadge, normalizeLifecycleLocale, tLifecycle } from ${JSON.stringify(`${pkgName}/react-ui`)};
+import {
+  createPaceHelmHost as createRootHost,
+  SessionLifecycleEngine as RootSessionLifecycleEngine,
+} from ${JSON.stringify(pkgName)};
+import {
+  benchmarkRouting,
+  DEFAULT_PACEHELM_POLICY,
+  evaluateOptimalThinking,
+  replayQuota,
+} from ${JSON.stringify(`${pkgName}/shared`)};
+import {
+  createPaceHelmHost,
+  PACEHELM_LIFECYCLE_EXT_ROUTES,
+  SessionLifecycleEngine,
+} from ${JSON.stringify(`${pkgName}/core`)};
+import {
+  ClarifyingBadge,
+  normalizeLifecycleLocale,
+  PaceHelmModelMenuRow,
+  tLifecycle,
+} from ${JSON.stringify(`${pkgName}/react-ui`)};
 
+assert.equal(typeof createRootHost, "function");
+assert.equal(createRootHost, createPaceHelmHost);
+assert.equal(RootSessionLifecycleEngine, SessionLifecycleEngine);
 assert.equal(typeof benchmarkRouting, "function");
 assert.equal(typeof evaluateOptimalThinking, "function");
 assert.equal(typeof replayQuota, "function");
-assert.equal(typeof createPaceGateHost, "function");
+assert.equal(DEFAULT_PACEHELM_POLICY.version, "pacehelm-default-v1");
+assert.equal(typeof createPaceHelmHost, "function");
 assert.equal(typeof SessionLifecycleEngine, "function");
+assert.ok(Array.isArray(PACEHELM_LIFECYCLE_EXT_ROUTES) && PACEHELM_LIFECYCLE_EXT_ROUTES.length > 0);
 assert.equal(typeof ClarifyingBadge, "function");
+assert.equal(typeof PaceHelmModelMenuRow, "function");
 assert.equal(normalizeLifecycleLocale("zh-TW"), "zh-Hant");
 assert.equal(normalizeLifecycleLocale("zh-CN"), "zh-Hans");
 assert.equal(normalizeLifecycleLocale("en-US"), "en");
@@ -359,25 +389,35 @@ console.log("ESM runtime smoke PASSED:", {
     fs.writeFileSync(runtimeFile, runtimeScript, "utf8");
     execFileSync(process.execPath, [runtimeFile], { cwd: consumerDir, stdio: "inherit" });
 
-    // 2. Consumer TypeScript check under both NodeNext and bundler moduleResolution.
+    // 2. Consumer TypeScript check under both NodeNext and bundler moduleResolution across all 4 entrypoints.
     const tsCheckSource = `
-import type { HarnessHostAdapter, RoutingTrial } from ${JSON.stringify(`${pkgName}/shared`)};
-import { evaluateOptimalThinking } from ${JSON.stringify(`${pkgName}/shared`)};
-import { createPaceGateHost, type SessionLifecycleEngine } from ${JSON.stringify(`${pkgName}/core`)};
+import {
+  createPaceHelmHost as createRootHost,
+  type SessionLifecycleEngine as RootEngine,
+} from ${JSON.stringify(pkgName)};
+import type { HarnessHostAdapter, PaceHelmHostAdapter, RoutingTrial } from ${JSON.stringify(`${pkgName}/shared`)};
+import { DEFAULT_PACEHELM_POLICY, evaluateOptimalThinking } from ${JSON.stringify(`${pkgName}/shared`)};
+import { createPaceHelmHost, type SessionLifecycleEngine } from ${JSON.stringify(`${pkgName}/core`)};
 import {
   ClarifyingBadge,
+  PaceHelmModelMenuRow,
   tLifecycle,
   type LifecycleLocaleKey,
 } from ${JSON.stringify(`${pkgName}/react-ui`)};
 
 export type _AdapterCheck = HarnessHostAdapter;
+export type _PaceHelmAdapterCheck = PaceHelmHostAdapter;
 export type _EngineCheck = SessionLifecycleEngine;
+export type _RootEngineCheck = RootEngine;
 export type _LocaleKeyCheck = LifecycleLocaleKey;
 export const _trial: RoutingTrial = { dataset: "smoke", correct: [true], selected: 0 };
 export const _evalFn = evaluateOptimalThinking;
-export const _hostFn = createPaceGateHost;
+export const _policy = DEFAULT_PACEHELM_POLICY;
+export const _rootHostFn = createRootHost;
+export const _hostFn = createPaceHelmHost;
 export const _label: string = tLifecycle("clarifying.badge", undefined, "en");
 export const _badge = ClarifyingBadge;
+export const _menuRow = PaceHelmModelMenuRow;
 `;
     fs.writeFileSync(path.join(consumerDir, "smoke-types.tsx"), tsCheckSource, "utf8");
 

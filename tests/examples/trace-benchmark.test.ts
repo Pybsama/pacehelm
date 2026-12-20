@@ -42,7 +42,7 @@ function buildBaseDataset(overrides?: Partial<TraceDataset>): TraceDataset {
         flagshipModelId: "strong",
         modelOutcomes: { cheap: true, strong: true },
         statelessCompleted: true,
-        pacegateCompleted: true,
+        pacehelmCompleted: true,
         falseClarifyOrIsolate: false,
         reworkCount: 0,
         turns: [
@@ -55,7 +55,7 @@ function buildBaseDataset(overrides?: Partial<TraceDataset>): TraceDataset {
             hasWorkspaceSideEffect: true,
             statelessModelId: "cheap",
             statelessBlindRetry: false,
-            pacegateModelId: "cheap",
+            pacehelmModelId: "cheap",
           },
           {
             turnIndex: 1,
@@ -66,7 +66,7 @@ function buildBaseDataset(overrides?: Partial<TraceDataset>): TraceDataset {
             hasWorkspaceSideEffect: false,
             statelessModelId: "strong",
             statelessBlindRetry: true,
-            pacegateModelId: "cheap",
+            pacehelmModelId: "cheap",
           },
         ],
       },
@@ -96,7 +96,7 @@ describe("trace-benchmark schema & evaluator", () => {
     expect(TraceDatasetSchema.safeParse(leaked).success).toBe(false);
 
     const unknownModel = buildBaseDataset();
-    unknownModel.sessions[0]!.turns[0]!.pacegateModelId = "nonexistent";
+    unknownModel.sessions[0]!.turns[0]!.pacehelmModelId = "nonexistent";
     expect(TraceDatasetSchema.safeParse(unknownModel).success).toBe(false);
   });
 
@@ -116,11 +116,11 @@ describe("trace-benchmark schema & evaluator", () => {
     expect(report.statelessMidThreadRouter.cacheBustEvents).toBe(1);
     expect(report.statelessMidThreadRouter.dirtyWorkspaceRetryEvents).toBe(1);
 
-    // PaceGate cache-safe: T0 cheap cold (1.2), T1 cheap warm 800k cached (0.2*1 + 0.8*0.1 + 0.2 = 0.48) -> 1.68
-    expect(report.pacegateCacheSafe.totalCostUsd).toBe(1.68);
-    expect(report.pacegateCacheSafe.cachedHitTokens).toBe(800_000);
-    expect(report.pacegateCacheSafe.cacheBustEvents).toBe(0);
-    expect(report.pacegateCacheSafe.dirtyWorkspaceRetryEvents).toBe(0);
+    // PaceHelm cache-safe: T0 cheap cold (1.2), T1 cheap warm 800k cached (0.2*1 + 0.8*0.1 + 0.2 = 0.48) -> 1.68
+    expect(report.pacehelmCacheSafe.totalCostUsd).toBe(1.68);
+    expect(report.pacehelmCacheSafe.cachedHitTokens).toBe(800_000);
+    expect(report.pacehelmCacheSafe.cacheBustEvents).toBe(0);
+    expect(report.pacehelmCacheSafe.dirtyWorkspaceRetryEvents).toBe(0);
 
     expect(report.optimalThinking.sampleCount).toBe(1);
     expect(report.routingBenchmark.avgAcc).toBe(1);
@@ -186,13 +186,13 @@ describe("trace-benchmark schema & evaluator", () => {
           flagshipModelId: "strong",
           modelOutcomes: { cheap: false, balanced: false, strong: true },
           statelessCompleted: false,
-          pacegateCompleted: true,
+          pacehelmCompleted: true,
           falseClarifyOrIsolate: false,
           reworkCount: 0,
           turns: [
-            { turnIndex: 0, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced", statelessBlindRetry: false, pacegateModelId: "balanced" },
-            { turnIndex: 1, boundary: "isolated_worker", promptTokens: 1000, stablePrefixTokens: 0, outputTokens: 100, hasWorkspaceSideEffect: true, statelessModelId: "strong", statelessBlindRetry: false, pacegateModelId: "strong" },
-            { turnIndex: 2, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced", statelessBlindRetry: false, pacegateModelId: "balanced" },
+            { turnIndex: 0, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced", statelessBlindRetry: false, pacehelmModelId: "balanced" },
+            { turnIndex: 1, boundary: "isolated_worker", promptTokens: 1000, stablePrefixTokens: 0, outputTokens: 100, hasWorkspaceSideEffect: true, statelessModelId: "strong", statelessBlindRetry: false, pacehelmModelId: "strong" },
+            { turnIndex: 2, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced", statelessBlindRetry: false, pacehelmModelId: "balanced" },
           ],
         },
       ],
@@ -217,13 +217,13 @@ describe("trace-benchmark schema & evaluator", () => {
           flagshipModelId: "balanced-b",
           modelOutcomes: { "balanced-a": false, "balanced-b": true },
           statelessCompleted: true,
-          pacegateCompleted: true,
+          pacehelmCompleted: true,
           falseClarifyOrIsolate: false,
           reworkCount: 0,
           turns: [
-            { turnIndex: 0, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced-a", statelessBlindRetry: false, pacegateModelId: "balanced-a" },
-            { turnIndex: 1, boundary: "isolated_worker", promptTokens: 1000, stablePrefixTokens: 0, outputTokens: 100, hasWorkspaceSideEffect: true, statelessModelId: "balanced-b", statelessBlindRetry: false, pacegateModelId: "balanced-b" },
-            { turnIndex: 2, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced-a", statelessBlindRetry: false, pacegateModelId: "balanced-a" },
+            { turnIndex: 0, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced-a", statelessBlindRetry: false, pacehelmModelId: "balanced-a" },
+            { turnIndex: 1, boundary: "isolated_worker", promptTokens: 1000, stablePrefixTokens: 0, outputTokens: 100, hasWorkspaceSideEffect: true, statelessModelId: "balanced-b", statelessBlindRetry: false, pacehelmModelId: "balanced-b" },
+            { turnIndex: 2, boundary: "main_thread", promptTokens: 1000, stablePrefixTokens: 500, outputTokens: 100, hasWorkspaceSideEffect: false, statelessModelId: "balanced-a", statelessBlindRetry: false, pacehelmModelId: "balanced-a" },
           ],
         },
       ],
@@ -251,15 +251,15 @@ describe("trace-benchmark schema & evaluator", () => {
     expect(report.isEmpirical).toBe(false);
     expect(report.statelessMidThreadRouter.dirtyWorkspaceRetryEvents).toBe(4);
     expect(report.routingBenchmark.avgAcc).toBe(1);
-    expect(report.pacegateCacheSafe.completionRate).toBe(1);
-    expect(report.pacegateCacheSafe.cacheBustEvents).toBe(0);
+    expect(report.pacehelmCacheSafe.completionRate).toBe(1);
+    expect(report.pacehelmCacheSafe.cacheBustEvents).toBe(0);
   });
 
   it("prints explicit SYNTHETIC banner from CLI default sample fixture", () => {
     const cliPath = path.resolve("examples/trace-benchmark/run.ts");
     const stdout = execFileSync(process.execPath, [cliPath], { encoding: "utf8" });
     expect(stdout).toContain("SYNTHETIC FIXTURE — NOT EMPIRICAL BENCHMARK DATA");
-    expect(stdout).toContain("PaceGate Cache-Safe");
+    expect(stdout).toContain("PaceHelm Cache-Safe");
     expect(stdout).toContain("OptimalThinkingBench");
   });
 });

@@ -82,7 +82,7 @@ export const TraceTurnSchema = z.object({
   hasWorkspaceSideEffect: z.boolean().default(false),
   statelessModelId: NonEmptyStringSchema,
   statelessBlindRetry: z.boolean().default(false),
-  pacegateModelId: NonEmptyStringSchema,
+  pacehelmModelId: NonEmptyStringSchema,
 });
 
 export const TraceSessionSchema = z.object({
@@ -93,7 +93,7 @@ export const TraceSessionSchema = z.object({
   flagshipModelId: NonEmptyStringSchema,
   modelOutcomes: z.record(NonEmptyStringSchema, z.boolean()),
   statelessCompleted: z.boolean(),
-  pacegateCompleted: z.boolean(),
+  pacehelmCompleted: z.boolean(),
   falseClarifyOrIsolate: z.boolean().default(false),
   reworkCount: z.number().int().nonnegative().default(0),
   turns: z.array(TraceTurnSchema).min(1),
@@ -156,7 +156,7 @@ function validateTurnReferences(
       message: "stablePrefixTokens cannot exceed promptTokens.",
     });
   }
-  for (const field of ["statelessModelId", "pacegateModelId"] as const) {
+  for (const field of ["statelessModelId", "pacehelmModelId"] as const) {
     const id = turn[field];
     if (!modelIds.has(id)) {
       ctx.addIssue({
@@ -231,7 +231,7 @@ export interface TraceBenchmarkReport {
   providers: string[];
   fixedFlagship: PolicyEvaluationSummary;
   statelessMidThreadRouter: PolicyEvaluationSummary;
-  pacegateCacheSafe: PolicyEvaluationSummary;
+  pacehelmCacheSafe: PolicyEvaluationSummary;
   costDeltaVsFlagshipPct: number | null;
   costDeltaVsStatelessPct: number | null;
   optimalThinking: ReturnType<typeof evaluateOptimalThinking>;
@@ -272,7 +272,7 @@ interface SessionEvalContext {
   modelOrder: string[];
   flagship: PolicyAccumulator;
   stateless: PolicyAccumulator;
-  pacegate: PolicyAccumulator;
+  pacehelm: PolicyAccumulator;
 }
 
 interface ThinkingSampleParams {
@@ -363,32 +363,32 @@ function evaluateStatelessTurn(
   return turn.statelessModelId;
 }
 
-function evaluatePaceGateTurn(
+function evaluatePaceHelmTurn(
   turn: TraceTurn,
   prevMainModel: string | null,
   ctx: SessionEvalContext,
 ): { nextMainModel: string | null; cost: number; cascadeHop: number } {
-  // PaceGate cache-safe routing: main thread keeps model fixed; model tier switches occur
+  // PaceHelm cache-safe routing: main thread keeps model fixed; model tier switches occur
   // only in ephemeral isolated/cascade workers (clean boundary).
-  const model = ctx.modelMap.get(turn.pacegateModelId)!;
+  const model = ctx.modelMap.get(turn.pacehelmModelId)!;
   let cached = 0;
   let nextMainModel = prevMainModel;
   let cascadeHop = 0;
 
   if (turn.boundary === "main_thread") {
-    const swappedMain = prevMainModel !== null && prevMainModel !== turn.pacegateModelId;
+    const swappedMain = prevMainModel !== null && prevMainModel !== turn.pacehelmModelId;
     if (swappedMain) {
-      ctx.pacegate.cacheBustEvents += 1;
+      ctx.pacehelm.cacheBustEvents += 1;
     } else if (prevMainModel !== null) {
       cached = turn.stablePrefixTokens;
     }
-    nextMainModel = turn.pacegateModelId;
+    nextMainModel = turn.pacehelmModelId;
   } else if (turn.boundary === "cascade_worker") {
     cascadeHop = 1;
   }
 
   const cost = computeTurnCost(model, turn.promptTokens, cached, turn.outputTokens);
-  recordPolicyTurn(ctx.pacegate, cost, turn.promptTokens, cached, turn.outputTokens);
+  recordPolicyTurn(ctx.pacehelm, cost, turn.promptTokens, cached, turn.outputTokens);
   return { nextMainModel, cost, cascadeHop };
 }
 
@@ -397,7 +397,7 @@ function buildThinkingSample(params: ThinkingSampleParams): ThinkingEvalSample {
   return {
     id: session.id,
     bucket: session.bucket,
-    completion: session.pacegateCompleted ? 1 : 0,
+    completion: session.pacehelmCompleted ? 1 : 0,
     outputTokens: params.sessionPgOutput,
     ...(hasExplicitThinking ? { thinkingTokens: params.sessionPgThinking } : {}),
     totalTokens: params.sessionPgPrompt + params.sessionPgOutput,
@@ -407,7 +407,7 @@ function buildThinkingSample(params: ThinkingSampleParams): ThinkingEvalSample {
     falseClarifyOrIsolate: session.falseClarifyOrIsolate,
     reworkCount: session.reworkCount,
     cascadeHops: sessionCascadeHops,
-    ...(sessionCascadeHops > 0 ? { cascadeSucceeded: session.pacegateCompleted } : {}),
+    ...(sessionCascadeHops > 0 ? { cascadeSucceeded: session.pacehelmCompleted } : {}),
   };
 }
 
@@ -421,12 +421,12 @@ function turnSelectionRank(
   turn: TraceTurn,
   modelMap: ReadonlyMap<string, TraceModelPricing>,
 ): [number, number] {
-  const tier = modelMap.get(turn.pacegateModelId)!.tier;
+  const tier = modelMap.get(turn.pacehelmModelId)!.tier;
   const workerRank = turn.boundary === "main_thread" ? 0 : 1;
   return [TIER_RANK[tier], workerRank];
 }
 
-function selectEffectivePaceGateModelId(
+function selectEffectivePaceHelmModelId(
   sortedTurns: readonly TraceTurn[],
   modelMap: ReadonlyMap<string, TraceModelPricing>,
 ): string {
@@ -440,7 +440,7 @@ function selectEffectivePaceGateModelId(
       bestWorker = worker;
     }
   }
-  return bestTurn.pacegateModelId;
+  return bestTurn.pacehelmModelId;
 }
 
 function evaluateSession(
@@ -481,7 +481,7 @@ function evaluateSession(
       prevStatelessModel,
       ctx,
     );
-    const pgTurn = evaluatePaceGateTurn(turn, prevPgMainModel, ctx);
+    const pgTurn = evaluatePaceHelmTurn(turn, prevPgMainModel, ctx);
     prevPgMainModel = pgTurn.nextMainModel;
     sessionPgCost += pgTurn.cost;
     sessionCascadeHops += pgTurn.cascadeHop;
@@ -496,9 +496,9 @@ function evaluateSession(
 
   if (session.modelOutcomes[session.flagshipModelId]) ctx.flagship.completed += 1;
   if (session.statelessCompleted) ctx.stateless.completed += 1;
-  if (session.pacegateCompleted) ctx.pacegate.completed += 1;
+  if (session.pacehelmCompleted) ctx.pacehelm.completed += 1;
 
-  const effectiveModel = selectEffectivePaceGateModelId(sortedTurns, ctx.modelMap);
+  const effectiveModel = selectEffectivePaceHelmModelId(sortedTurns, ctx.modelMap);
   const selected = Math.max(ctx.modelOrder.indexOf(effectiveModel), 0);
 
   return {
@@ -548,7 +548,7 @@ export function evaluateTraceDataset(input: unknown): TraceBenchmarkReport {
     modelOrder: dataset.models.map((m) => m.id),
     flagship: createPolicyAccumulator(),
     stateless: createPolicyAccumulator(),
-    pacegate: createPolicyAccumulator(),
+    pacehelm: createPolicyAccumulator(),
   };
 
   let turnCount = 0;
@@ -565,7 +565,7 @@ export function evaluateTraceDataset(input: unknown): TraceBenchmarkReport {
   const sessionCount = dataset.sessions.length;
   const fixedFlagship = finalizeSummary(ctx.flagship, sessionCount);
   const statelessMidThreadRouter = finalizeSummary(ctx.stateless, sessionCount);
-  const pacegateCacheSafe = finalizeSummary(ctx.pacegate, sessionCount);
+  const pacehelmCacheSafe = finalizeSummary(ctx.pacehelm, sessionCount);
 
   const isEmpirical = dataset.provenance === "real-trace";
   const banner = isEmpirical
@@ -587,9 +587,9 @@ export function evaluateTraceDataset(input: unknown): TraceBenchmarkReport {
     providers: dataset.providers,
     fixedFlagship,
     statelessMidThreadRouter,
-    pacegateCacheSafe,
-    costDeltaVsFlagshipPct: pctDelta(pacegateCacheSafe.totalCostUsd, fixedFlagship.totalCostUsd),
-    costDeltaVsStatelessPct: pctDelta(pacegateCacheSafe.totalCostUsd, statelessMidThreadRouter.totalCostUsd),
+    pacehelmCacheSafe,
+    costDeltaVsFlagshipPct: pctDelta(pacehelmCacheSafe.totalCostUsd, fixedFlagship.totalCostUsd),
+    costDeltaVsStatelessPct: pctDelta(pacehelmCacheSafe.totalCostUsd, statelessMidThreadRouter.totalCostUsd),
     optimalThinking: evaluateOptimalThinking(thinkingSamples),
     routingBenchmark: benchmarkRouting(routingTrials),
   };
@@ -606,10 +606,10 @@ export function formatTraceReportMarkdown(report: TraceBenchmarkReport): string 
     "| --- | ---: | ---: | ---: | ---: | ---: |",
     `| Fixed Flagship | $${report.fixedFlagship.totalCostUsd.toFixed(4)} | ${(report.fixedFlagship.completionRate * 100).toFixed(1)}% | ${report.fixedFlagship.cacheHitRatePct.toFixed(2)}% | ${report.fixedFlagship.cacheBustEvents} | ${report.fixedFlagship.dirtyWorkspaceRetryEvents} |`,
     `| Stateless Mid-Thread Router | $${report.statelessMidThreadRouter.totalCostUsd.toFixed(4)} | ${(report.statelessMidThreadRouter.completionRate * 100).toFixed(1)}% | ${report.statelessMidThreadRouter.cacheHitRatePct.toFixed(2)}% | ${report.statelessMidThreadRouter.cacheBustEvents} | ${report.statelessMidThreadRouter.dirtyWorkspaceRetryEvents} |`,
-    `| PaceGate Cache-Safe | $${report.pacegateCacheSafe.totalCostUsd.toFixed(4)} | ${(report.pacegateCacheSafe.completionRate * 100).toFixed(1)}% | ${report.pacegateCacheSafe.cacheHitRatePct.toFixed(2)}% | ${report.pacegateCacheSafe.cacheBustEvents} | ${report.pacegateCacheSafe.dirtyWorkspaceRetryEvents} |`,
+    `| PaceHelm Cache-Safe | $${report.pacehelmCacheSafe.totalCostUsd.toFixed(4)} | ${(report.pacehelmCacheSafe.completionRate * 100).toFixed(1)}% | ${report.pacehelmCacheSafe.cacheHitRatePct.toFixed(2)}% | ${report.pacehelmCacheSafe.cacheBustEvents} | ${report.pacehelmCacheSafe.dirtyWorkspaceRetryEvents} |`,
     "",
-    `- **PaceGate cost delta vs Fixed Flagship**: ${formatSignedPct(report.costDeltaVsFlagshipPct)}`,
-    `- **PaceGate cost delta vs Stateless Router**: ${formatSignedPct(report.costDeltaVsStatelessPct)}`,
+    `- **PaceHelm cost delta vs Fixed Flagship**: ${formatSignedPct(report.costDeltaVsFlagshipPct)}`,
+    `- **PaceHelm cost delta vs Stateless Router**: ${formatSignedPct(report.costDeltaVsStatelessPct)}`,
     `- **OptimalThinkingBench**: \`AUC_OAC=${report.optimalThinking.aucOac}\`, \`Score_ut=${report.optimalThinking.scoreUt}\`, \`F1_otb=${report.optimalThinking.f1Otb}\`, \`gainOverBaseline=${report.optimalThinking.gainOverBaseline}\``,
     `- **LLMRouterBench ratios**: \`Gain@R=${formatRatio(report.routingBenchmark.gainAtR)}\`, \`Gain@B=${formatRatio(report.routingBenchmark.gainAtB)}\`, \`Gap@O=${formatRatio(report.routingBenchmark.gapAtO)}\``,
   ].join("\n");

@@ -288,13 +288,13 @@ async function runDeciderBackend(
       });
       const normalized = unwrapWorkersAiResult(raw);
       if (!normalized) {
-        console.warn("[pacegate-cloud] AI binding returned unexpected shape, falling back if configured");
+        console.warn("[pacehelm-cloud] AI binding returned unexpected shape, falling back if configured");
         return { ok: false, status: 502, error: "malformed" };
       }
       return { ok: true, data: normalized, provider: backend.provider, model: backend.model };
     } catch (err) {
       console.warn(
-        "[pacegate-cloud] AI binding failed",
+        "[pacehelm-cloud] AI binding failed",
         err instanceof Error ? `${err.name}: ${err.message}` : typeof err,
       );
       return { ok: false, status: 502, error: "unreachable" };
@@ -319,7 +319,7 @@ async function runDeciderBackend(
       redirect: "manual",
     });
   } catch (err) {
-    console.warn("[pacegate-cloud] upstream fetch failed", backend.provider, err instanceof Error ? `${err.name}: ${err.message}` : typeof err);
+    console.warn("[pacehelm-cloud] upstream fetch failed", backend.provider, err instanceof Error ? `${err.name}: ${err.message}` : typeof err);
     return { ok: false, status: 502, error: "unreachable" };
   }
 
@@ -492,10 +492,11 @@ export async function handleLegacySystemOne(
   nowMs = Date.now(),
   options?: DeciderResolutionOptions,
 ): Promise<Response> {
-  const primarySeam = request.headers.get("x-pacegate-seam")?.trim() || "";
+  const primarySeam = request.headers.get("x-pacehelm-seam")?.trim() || "";
+  const compatSeam = request.headers.get("x-pacegate-seam")?.trim() || "";
   const legacyHeaderName = options?.legacySeamHeader?.trim() || "";
   const legacySeam = legacyHeaderName ? (request.headers.get(legacyHeaderName)?.trim() || "") : "";
-  const seam = primarySeam || legacySeam;
+  const seam = primarySeam || compatSeam || legacySeam;
   if (!ALLOWED_DECIDER_SEAMS.has(seam)) {
     return jsonResponse({ error: "invalid_seam" }, 400);
   }

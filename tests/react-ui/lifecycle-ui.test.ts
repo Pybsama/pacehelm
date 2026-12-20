@@ -256,7 +256,7 @@ function installMockApi() {
   });
 }
 
-describe("pacegate react-ui", () => {
+describe("pacehelm react-ui", () => {
   let container: HTMLDivElement;
   let root: Root;
 

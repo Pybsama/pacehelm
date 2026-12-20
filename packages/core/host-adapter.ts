@@ -15,8 +15,8 @@ export interface HostMessageLike {
   text?: string;
 }
 
-/** Minimal host factory driven directly by HarnessHostAdapter (PaceGateHostAdapter). */
-export function createPaceGateHost<TPass extends symbol>(input: {
+/** Minimal host factory driven directly by HarnessHostAdapter (PaceHelmHostAdapter). */
+export function createPaceHelmHost<TPass extends symbol>(input: {
   dataDir: string;
   adapter: HarnessHostAdapter;
   defaultPolicy?: HarnessPolicyBundle;
@@ -105,4 +105,4 @@ export function createPaceGateHost<TPass extends symbol>(input: {
   return { lifecycle, routeHandler };
 }
 
-export const createHarnessHost = createPaceGateHost;
+export const createHarnessHost = createPaceHelmHost;

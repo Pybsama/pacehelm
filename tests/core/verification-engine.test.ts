@@ -30,7 +30,7 @@ import {
 const tempDirs: string[] = [];
 
 function makeWorkspace(): string {
-  const dir = mkdtempSync(join(tmpdir(), "pacegate-verify-"));
+  const dir = mkdtempSync(join(tmpdir(), "pacehelm-verify-"));
   tempDirs.push(dir);
   return dir;
 }

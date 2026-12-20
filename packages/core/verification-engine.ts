@@ -1114,7 +1114,7 @@ export function readGroundedFileExcerpts(
 }
 
 async function checkModuleScriptSyntax(code: string): Promise<string | null> {
-  const tempDir = path.join(tmpdir(), "pacegate-checks");
+  const tempDir = path.join(tmpdir(), "pacehelm-checks");
   mkdirSync(tempDir, { recursive: true, mode: 0o700 });
   const tempFile = path.join(tempDir, `mod-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mjs`);
   try {

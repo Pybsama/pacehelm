@@ -1,9 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
-import { createPaceGateCloudWorker, PaceGateStateDO } from "../src/index.ts";
-import { resetTelemetryRateLimitsForTests, signPaceGateGatewayHeaders } from "../src/worker.ts";
+import {
+  createPaceHelmCloudWorker,
+  PaceGateStateDO as IndexPaceGateStateDO,
+  PaceHelmStateDO,
+} from "../src/index.ts";
+import {
+  PaceGateStateDO as TelemetryPaceGateStateDO,
+  PaceHelmStateDO as TelemetryPaceHelmStateDO,
+  RATE_LIMIT_RETENTION_MS,
+  TELEMETRY_RETENTION_MS,
+} from "../src/telemetry.ts";
+import {
+  LEGACY_PACEGATE_HMAC_SIG_HEADER,
+  LEGACY_PACEGATE_HMAC_TS_HEADER,
+  PaceGateStateDO as WorkerPaceGateStateDO,
+  PACEHELM_HMAC_SIG_HEADER,
+  PACEHELM_HMAC_TS_HEADER,
+  resetTelemetryRateLimitsForTests,
+  signPaceHelmGatewayHeaders,
+} from "../src/worker.ts";
 import { MAX_EPOCH_MS } from "../../packages/shared/policy-schema.ts";
-import { RATE_LIMIT_RETENTION_MS, TELEMETRY_RETENTION_MS } from "../src/telemetry.ts";
 import {
   HarnessCapabilitiesResponseSchema,
   HarnessDecideResponseSchema,
@@ -22,8 +39,9 @@ async function signedHeaders(
   plan: "free" | "pro" | "pro_plus" = "pro",
   extra?: Record<string, string>,
   nowMs = FIXED_NOW_MS,
+  legacy = false,
 ) {
-  const sigHeaders = await signPaceGateGatewayHeaders({
+  const sigHeaders = await signPaceHelmGatewayHeaders({
     secret: TEST_HMAC_SECRET,
     method,
     pathname,
@@ -31,6 +49,15 @@ async function signedHeaders(
     plan,
     nowMs,
   });
+  if (legacy) {
+    const mapped: Record<string, string> = {
+      "x-harness-user-id": sigHeaders["x-harness-user-id"]!,
+      "x-harness-plan": sigHeaders["x-harness-plan"]!,
+      [LEGACY_PACEGATE_HMAC_TS_HEADER]: sigHeaders[PACEHELM_HMAC_TS_HEADER]!,
+      [LEGACY_PACEGATE_HMAC_SIG_HEADER]: sigHeaders[PACEHELM_HMAC_SIG_HEADER]!,
+    };
+    return { ...mapped, ...extra };
+  }
   return { ...sigHeaders, ...extra };
 }
 
@@ -39,7 +66,7 @@ function withAuthEnv(env: Record<string, unknown>): Env {
 }
 
 async function postSignedDecide(
-  worker: ReturnType<typeof createPaceGateCloudWorker>,
+  worker: ReturnType<typeof createPaceHelmCloudWorker>,
   env: Env,
   opts: {
     userId?: string;
@@ -77,7 +104,7 @@ async function postSignedDecide(
 }
 
 async function postDecide(
-  worker: ReturnType<typeof createPaceGateCloudWorker>,
+  worker: ReturnType<typeof createPaceHelmCloudWorker>,
   env: Env,
   runtime: Record<string, unknown>,
   phase: "direct" | "clarifying" = "direct",
@@ -98,7 +125,7 @@ function buildTelemetryEvent(at: number, overrides?: Record<string, unknown>) {
   return {
     schemaVersion: 1,
     at,
-    policyVersion: "pacegate-default-v1",
+    policyVersion: "pacehelm-default-v1",
     driverKind: "codex",
     model: "gpt-4.1",
     phase: "direct",
@@ -108,7 +135,7 @@ function buildTelemetryEvent(at: number, overrides?: Record<string, unknown>) {
   };
 }
 
-describe("pacegate-cloud Worker", () => {
+describe("pacehelm-cloud Worker", () => {
   afterEach(() => {
     resetDeciderRateLimitsForTests();
     resetTelemetryRateLimitsForTests();
@@ -116,7 +143,7 @@ describe("pacegate-cloud Worker", () => {
   });
 
   it("serves /healthz and /v1/harness/capabilities without leaking private keys", async () => {
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
@@ -135,7 +162,7 @@ describe("pacegate-cloud Worker", () => {
     expect(health.status).toBe(200);
     const hJson = (await health.json()) as { ok: boolean; service: string; policyVersion: string };
     expect(hJson.ok).toBe(true);
-    expect(hJson.service).toBe("pacegate-cloud");
+    expect(hJson.service).toBe("pacehelm-cloud");
 
     const unauth = await worker.fetch(new Request("https://internal/v1/harness/capabilities"), env);
     expect(unauth.status).toBe(401);
@@ -201,7 +228,7 @@ describe("pacegate-cloud Worker", () => {
       },
     }));
 
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({ AI: { run: aiRun }, HARNESS_POLICY_KV: kv });
 
     const res = await worker.fetch(
@@ -292,7 +319,7 @@ describe("pacegate-cloud Worker", () => {
         { status: 200, headers: { "content-type": "application/json" } },
       ),
     );
-    const worker = createPaceGateCloudWorker({ upstreamFetch, now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ upstreamFetch, now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: { run: vi.fn(async () => { throw new Error("binding unavailable in dev"); }) },
       WORKERS_AI_API_TOKEN: "tok-rest",
@@ -326,7 +353,7 @@ describe("pacegate-cloud Worker", () => {
   });
 
   it("respects state.hasExistingProject during clarifying phase in /v1/harness/decide", async () => {
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
@@ -384,7 +411,7 @@ describe("pacegate-cloud Worker", () => {
 
   it("counts verified_pass and accepted telemetry as completed while tracking passed, accepted, and rework", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
 
     const sendTelemetry = async (outcome: string, durationMs = 1500) => {
@@ -397,7 +424,7 @@ describe("pacegate-cloud Worker", () => {
           body: JSON.stringify({
             schemaVersion: 1,
             at: 1796709600001,
-            policyVersion: "pacegate-default-v1",
+            policyVersion: "pacehelm-default-v1",
             driverKind: "codex",
             model: "gpt-4.1",
             effort: "medium",
@@ -438,7 +465,7 @@ describe("pacegate-cloud Worker", () => {
 
   it("forces intra_thread for interactive_or_coordination and boosts research_or_audit in /v1/harness/decide", async () => {
     let nextKind: "interactive_or_coordination" | "research_or_audit" = "interactive_or_coordination";
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
@@ -514,7 +541,7 @@ describe("pacegate-cloud Worker", () => {
         ],
       }),
     });
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
@@ -560,7 +587,7 @@ describe("pacegate-cloud Worker", () => {
 
   it("tracks infraFailed separately from quality/legacy failures without counting infra failures as underthinking", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
 
     const sendTelemetry = async (payload: Record<string, unknown>) => {
@@ -573,7 +600,7 @@ describe("pacegate-cloud Worker", () => {
           body: JSON.stringify({
             schemaVersion: 1,
             at: 1796709600001,
-            policyVersion: "pacegate-default-v1",
+            policyVersion: "pacehelm-default-v1",
             driverKind: "codex",
             model: "gpt-4.1",
             effort: "low",
@@ -612,7 +639,7 @@ describe("pacegate-cloud Worker", () => {
 
   it("accepts Stage 0 telemetry fields and rejects unknown strict fields in /v1/harness/telemetry", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
 
     const validRes = await worker.fetch(
@@ -624,7 +651,7 @@ describe("pacegate-cloud Worker", () => {
         body: JSON.stringify({
           schemaVersion: 1,
           at: 1796709600001,
-          policyVersion: "pacegate-default-v1",
+          policyVersion: "pacehelm-default-v1",
           driverKind: "driver-a",
           model: "model-balanced",
           phase: "direct",
@@ -649,7 +676,7 @@ describe("pacegate-cloud Worker", () => {
         body: JSON.stringify({
           schemaVersion: 1,
           at: 1796709600001,
-          policyVersion: "pacegate-default-v1",
+          policyVersion: "pacehelm-default-v1",
           driverKind: "driver-a",
           model: "model-balanced",
           phase: "direct",
@@ -665,7 +692,7 @@ describe("pacegate-cloud Worker", () => {
 
   it("tracks Stage 3 cascade source/target buckets strictly without double-counting L2 await_acceptance", async () => {
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -680,7 +707,7 @@ describe("pacegate-cloud Worker", () => {
             body: JSON.stringify({
               schemaVersion: 1,
               at: 1796709600001,
-              policyVersion: "pacegate-default-v1",
+              policyVersion: "pacehelm-default-v1",
               driverKind: "codex",
               effort: "high",
               durationMs: 1_000,
@@ -741,7 +768,7 @@ describe("pacegate-cloud Worker", () => {
         cascadeAwaitingAcceptance: 1,
       });
 
-      const telemetryLogs = logSpy.mock.calls.filter((args) => args[0] === "[pacegate-telemetry]");
+      const telemetryLogs = logSpy.mock.calls.filter((args) => args[0] === "[pacehelm-telemetry]");
       expect(telemetryLogs).toHaveLength(4);
       const firstLog = JSON.parse(String(telemetryLogs[0]?.[1])) as Record<string, unknown>;
       expect(firstLog).toMatchObject({
@@ -755,7 +782,7 @@ describe("pacegate-cloud Worker", () => {
   });
 
   it("enforces fail-closed auth, Bearer tokens, HMAC-SHA256 validation, opt-in kill-switch, and dual seam headers (D12)", async () => {
-    const worker = createPaceGateCloudWorker({
+    const worker = createPaceHelmCloudWorker({
       enableLegacySystemOne: true,
       legacySeamHeader: "x-legacy-seam",
       now: () => FIXED_NOW_MS,
@@ -783,8 +810,8 @@ describe("pacegate-cloud Worker", () => {
 
     const bearerEnv = {
       ...aiEnv,
-      PACEGATE_API_KEY: "tok-primary",
-      PACEGATE_API_TOKENS: "tok-rotated-1, tok-rotated-2",
+      PACEHELM_API_KEY: "tok-primary",
+      PACEHELM_API_TOKENS: "tok-rotated-1, tok-rotated-2",
     } as unknown as Env;
     const validBearer = await worker.fetch(
       new Request("https://internal/v1/harness/capabilities", {
@@ -861,14 +888,14 @@ describe("pacegate-cloud Worker", () => {
       (
         await worker.fetch(
           new Request("https://internal/v1/harness/capabilities", {
-            headers: { ...good, "x-pacegate-sig": "NOT_HEX" },
+            headers: { ...good, [PACEHELM_HMAC_SIG_HEADER]: "NOT_HEX" },
           }),
           authEnv,
         )
       ).status,
     ).toBe(401);
 
-    const optInWorker = createPaceGateCloudWorker({
+    const optInWorker = createPaceHelmCloudWorker({
       trustServiceBindingHeaders: true,
       enableLegacySystemOne: true,
       legacySeamHeader: "x-legacy-seam",
@@ -888,7 +915,7 @@ describe("pacegate-cloud Worker", () => {
       (
         await optInWorker.fetch(
           new Request("https://internal/v1/harness/capabilities", {
-            headers: { "x-harness-user-id": "usr_sb", "x-pacegate-sig": "0".repeat(64), "x-pacegate-ts": "1" },
+            headers: { "x-harness-user-id": "usr_sb", [PACEHELM_HMAC_SIG_HEADER]: "0".repeat(64), [PACEHELM_HMAC_TS_HEADER]: "1" },
           }),
           authEnv,
         )
@@ -906,6 +933,7 @@ describe("pacegate-cloud Worker", () => {
     ).toBe(401);
 
     const seamCases: Array<Record<string, string>> = [
+      { "x-pacehelm-seam": "sessionLifecycle" },
       { "x-pacegate-seam": "sessionLifecycle" },
       { "x-legacy-seam": "sessionLifecycle" },
     ];
@@ -929,11 +957,15 @@ describe("pacegate-cloud Worker", () => {
     }
   });
 
-  it("aggregates telemetry & enforces daily rate limits atomically via PaceGateStateDO with KV kill-switch fallback (D9)", async () => {
-    expect(PaceGateStateDO).toBeTypeOf("function");
+  it("aggregates telemetry & enforces daily rate limits atomically via PaceHelmStateDO with KV kill-switch fallback (D9)", async () => {
+    expect(PaceHelmStateDO).toBeTypeOf("function");
+    expect(IndexPaceGateStateDO).toBe(PaceHelmStateDO);
+    expect(WorkerPaceGateStateDO).toBe(PaceHelmStateDO);
+    expect(TelemetryPaceGateStateDO).toBe(TelemetryPaceHelmStateDO);
+    expect(TelemetryPaceHelmStateDO).toBe(PaceHelmStateDO);
     const stateDo = mockStateDoNamespace();
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: { run: vi.fn(async () => ({ answers: { intentClarity: { choice: "clear_small" }, topicShift: { noul: 0.1 } } })) },
       HARNESS_POLICY_KV: kv,
@@ -960,7 +992,7 @@ describe("pacegate-cloud Worker", () => {
             body: JSON.stringify({
               schemaVersion: 1,
               at: 1796709600001 + idx,
-              policyVersion: "pacegate-default-v1",
+              policyVersion: "pacehelm-default-v1",
               driverKind: "codex",
               model: "gpt-4.1",
               effort: "medium",
@@ -990,7 +1022,7 @@ describe("pacegate-cloud Worker", () => {
         body: JSON.stringify({
           schemaVersion: 1,
           at: 1796709600001,
-          policyVersion: "pacegate-default-v1",
+          policyVersion: "pacehelm-default-v1",
           driverKind: "codex",
           model: "gpt-4.1",
           effort: "medium",
@@ -1008,7 +1040,7 @@ describe("pacegate-cloud Worker", () => {
     const doStub = stateDo.namespace.get(stateDo.namespace.idFromName("ratelimit:2026-12-08:usr_cap"));
     const consume = async () =>
       (await (
-        await doStub.fetch("https://pacegate-state-do/rate-limit/consume", {
+        await doStub.fetch("https://pacehelm-state-do/rate-limit/consume", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ rateKey: "decider:day:2026-12-08:usr_cap", limit: 2, nowMs: FIXED_NOW_MS }),
@@ -1028,7 +1060,7 @@ describe("pacegate-cloud Worker", () => {
     // Seed one expired and one unexpired telemetry bucket on the same DO instance
     const telStub = stateDo.namespace.get(stateDo.namespace.idFromName("telemetry:ttl"));
     const writeTel = async (bucketKey: string, at: number) =>
-      telStub.fetch("https://pacegate-state-do/telemetry", {
+      telStub.fetch("https://pacehelm-state-do/telemetry", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -1037,7 +1069,7 @@ describe("pacegate-cloud Worker", () => {
           event: {
             schemaVersion: 1,
             at,
-            policyVersion: "pacegate-default-v1",
+            policyVersion: "pacehelm-default-v1",
             driverKind: "codex",
             model: "gpt-4.1",
             phase: "direct",
@@ -1052,10 +1084,10 @@ describe("pacegate-cloud Worker", () => {
 
     await stateDo.triggerAlarm("telemetry:ttl");
     expect(
-      (await telStub.fetch("https://pacegate-state-do/telemetry?key=old-bucket")).status,
+      (await telStub.fetch("https://pacehelm-state-do/telemetry?key=old-bucket")).status,
     ).toBe(404);
     expect(
-      (await telStub.fetch("https://pacegate-state-do/telemetry?key=fresh-bucket")).status,
+      (await telStub.fetch("https://pacehelm-state-do/telemetry?key=fresh-bucket")).status,
     ).toBe(200);
     // Unexpired row keeps a rescheduled alarm
     expect(stateDo.getScheduledAlarm("telemetry:ttl")).not.toBeNull();
@@ -1063,7 +1095,7 @@ describe("pacegate-cloud Worker", () => {
     // Rate-limit DO schedules alarm and rejects invalid nowMs values with 400
     const rlStub = stateDo.namespace.get(stateDo.namespace.idFromName("ratelimit:ttl"));
     const postRl = async (body: Record<string, unknown>) =>
-      rlStub.fetch("https://pacegate-state-do/rate-limit/consume", {
+      rlStub.fetch("https://pacehelm-state-do/rate-limit/consume", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ rateKey: "k-ttl", limit: 3, ...body }),
@@ -1079,7 +1111,7 @@ describe("pacegate-cloud Worker", () => {
     expect(rlAfterAlarm).toEqual({ allowed: true, count: 1, limit: 3 });
 
     // Worker /v1/harness/telemetry rejects at > MAX_EPOCH_MS with 400
-    const worker = createPaceGateCloudWorker({
+    const worker = createPaceHelmCloudWorker({
       enableLegacySystemOne: true,
       legacySeamHeader: "x-legacy-seam",
       now: () => FIXED_NOW_MS,
@@ -1098,7 +1130,7 @@ describe("pacegate-cloud Worker", () => {
         body: JSON.stringify({
           schemaVersion: 1,
           at: MAX_EPOCH_MS + 1,
-          policyVersion: "pacegate-default-v1",
+          policyVersion: "pacehelm-default-v1",
           driverKind: "codex",
           model: "gpt-4.1",
           phase: "direct",
@@ -1110,7 +1142,7 @@ describe("pacegate-cloud Worker", () => {
     );
     expect(badAtRes.status).toBe(400);
 
-    // P2-4: empty/whitespace x-pacegate-seam falls back to legacySeamHeader, invalid non-empty returns 400
+    // P2-4: empty/whitespace x-pacehelm-seam falls back to x-pacegate-seam then legacySeamHeader; invalid non-empty returns 400
     const sysHeaders = await signedHeaders("POST", "/v1/systemone", "usr_seam2", "free", {
       "content-type": "application/json",
     });
@@ -1118,34 +1150,30 @@ describe("pacegate-cloud Worker", () => {
       state: { ok: true },
       questions: { topicShift: { type: "noul", instructions: "shifted?" } },
     });
-    expect(
-      (
-        await worker.fetch(
-          new Request("https://internal/v1/systemone", {
-            method: "POST",
-            headers: { ...sysHeaders, "x-pacegate-seam": "   ", "x-legacy-seam": "sessionLifecycle" },
-            body: sysBody,
-          }),
-          env,
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await worker.fetch(
-          new Request("https://internal/v1/systemone", {
-            method: "POST",
-            headers: { ...sysHeaders, "x-pacegate-seam": "unknownSeam", "x-legacy-seam": "sessionLifecycle" },
-            body: sysBody,
-          }),
-          env,
-        )
-      ).status,
-    ).toBe(400);
+    const seamMatrix: Array<{ headers: Record<string, string>; status: number }> = [
+      { headers: { "x-pacehelm-seam": "   ", "x-pacegate-seam": "sessionLifecycle" }, status: 200 },
+      { headers: { "x-pacehelm-seam": "   ", "x-pacegate-seam": "   ", "x-legacy-seam": "sessionLifecycle" }, status: 200 },
+      { headers: { "x-pacehelm-seam": "unknownSeam", "x-pacegate-seam": "sessionLifecycle" }, status: 400 },
+      { headers: { "x-pacegate-seam": "unknownSeam", "x-legacy-seam": "sessionLifecycle" }, status: 400 },
+    ];
+    for (const tc of seamMatrix) {
+      expect(
+        (
+          await worker.fetch(
+            new Request("https://internal/v1/systemone", {
+              method: "POST",
+              headers: { ...sysHeaders, ...tc.headers },
+              body: sysBody,
+            }),
+            env,
+          )
+        ).status,
+      ).toBe(tc.status);
+    }
   });
 
   it("forwards difficultyProbs in /v1/harness/decide for smooth cumulative difficulty fallback", async () => {
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: {
         run: vi.fn(async () => ({
@@ -1203,7 +1231,7 @@ describe("pacegate-cloud Worker", () => {
 
   it("forwards deterministic nowMs to loadActivePolicy in both capability endpoints (P2-2)", async () => {
     let currentNow = FIXED_NOW_MS;
-    const worker = createPaceGateCloudWorker({ enableLegacySystemOne: true, now: () => currentNow });
+    const worker = createPaceHelmCloudWorker({ enableLegacySystemOne: true, now: () => currentNow });
     const kv = mockKvStore({
       "harness:policy:active:v1": JSON.stringify({
         ...DEFAULT_HARNESS_POLICY,
@@ -1258,7 +1286,7 @@ describe("pacegate-cloud Worker", () => {
   it("clamps far-future telemetry timestamps, uses server recordedAtMs for DO expiry, and rate-limits /telemetry independently (NEW-P1-2)", async () => {
     const stateDo = mockStateDoNamespace();
     const kv = mockKvStore(POLICIES_NONE);
-    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
     const env = withAuthEnv({
       AI: { run: vi.fn(async () => ({ answers: { intentClarity: { choice: "clear_small" }, topicShift: { noul: 0.1 } } })) },
       HARNESS_POLICY_KV: kv,
@@ -1291,7 +1319,7 @@ describe("pacegate-cloud Worker", () => {
 
     // Direct DO write rejects invalid recordedAtMs
     const telStub = stateDo.namespace.get(stateDo.namespace.idFromName("telemetry:bad-rec"));
-    const badRecRes = await telStub.fetch("https://pacegate-state-do/telemetry", {
+    const badRecRes = await telStub.fetch("https://pacehelm-state-do/telemetry", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -1319,5 +1347,88 @@ describe("pacegate-cloud Worker", () => {
       currentMessage: "hello",
     });
     expect(decideRes.status).toBe(200);
+  });
+
+  it("accepts dual x-pacehelm/x-pacegate HMAC pairs, rejects mixed headers fail-closed, and allows dual CORS headers", async () => {
+    const worker = createPaceHelmCloudWorker({
+      legacySeamHeader: "x-legacy-seam",
+      corsAllowedOrigins: ["https://app.example.test"],
+      now: () => FIXED_NOW_MS,
+    });
+    const sbWorker = createPaceHelmCloudWorker({
+      trustServiceBindingHeaders: true,
+      now: () => FIXED_NOW_MS,
+    });
+    const env = withAuthEnv({
+      HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
+      PACEHELM_CORS_ALLOWED_ORIGINS: "*, https://portal.example.test",
+    });
+
+    const helm = await signedHeaders("GET", "/v1/harness/capabilities", "usr_dual", "pro");
+    const legacy = await signedHeaders("GET", "/v1/harness/capabilities", "usr_dual", "pro", undefined, FIXED_NOW_MS, true);
+    const checkStatus = async (w: typeof worker, headers: Record<string, string>) =>
+      (await w.fetch(new Request("https://internal/v1/harness/capabilities", { headers }), env)).status;
+
+    expect(await checkStatus(worker, helm)).toBe(200);
+    expect(await checkStatus(worker, legacy)).toBe(200);
+    expect(await checkStatus(worker, { ...legacy, [LEGACY_PACEGATE_HMAC_SIG_HEADER]: "f".repeat(64) })).toBe(401);
+
+    const mixedCases: Array<Record<string, string>> = [
+      { "x-harness-user-id": "usr_dual", "x-harness-plan": "pro", [PACEHELM_HMAC_TS_HEADER]: helm[PACEHELM_HMAC_TS_HEADER]!, [LEGACY_PACEGATE_HMAC_SIG_HEADER]: legacy[LEGACY_PACEGATE_HMAC_SIG_HEADER]! },
+      { "x-harness-user-id": "usr_dual", "x-harness-plan": "pro", [LEGACY_PACEGATE_HMAC_TS_HEADER]: legacy[LEGACY_PACEGATE_HMAC_TS_HEADER]!, [PACEHELM_HMAC_SIG_HEADER]: helm[PACEHELM_HMAC_SIG_HEADER]! },
+      { ...helm, [LEGACY_PACEGATE_HMAC_TS_HEADER]: legacy[LEGACY_PACEGATE_HMAC_TS_HEADER]! },
+      { ...helm, [LEGACY_PACEGATE_HMAC_TS_HEADER]: legacy[LEGACY_PACEGATE_HMAC_TS_HEADER]!, [LEGACY_PACEGATE_HMAC_SIG_HEADER]: legacy[LEGACY_PACEGATE_HMAC_SIG_HEADER]! },
+    ];
+    for (const headers of mixedCases) {
+      expect(await checkStatus(worker, headers)).toBe(401);
+      expect(await checkStatus(sbWorker, headers)).toBe(401);
+    }
+
+    const preflight = await worker.fetch(
+      new Request("https://internal/v1/harness/decide", { method: "OPTIONS" }),
+      env,
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+    const allowList = (preflight.headers.get("access-control-allow-headers") ?? "").toLowerCase();
+    for (const h of [
+      "x-pacehelm-ts",
+      "x-pacehelm-sig",
+      "x-pacehelm-seam",
+      "x-pacegate-ts",
+      "x-pacegate-sig",
+      "x-pacegate-seam",
+      "x-legacy-seam",
+    ]) {
+      expect(allowList).toContain(h);
+    }
+
+    const allowedPre = await worker.fetch(
+      new Request("https://internal/v1/harness/decide", {
+        method: "OPTIONS",
+        headers: { origin: "https://portal.example.test" },
+      }),
+      env,
+    );
+    expect(allowedPre.headers.get("access-control-allow-origin")).toBe("https://portal.example.test");
+    expect(allowedPre.headers.get("vary")).toContain("Origin");
+
+    const allowedGet = await worker.fetch(
+      new Request("https://internal/v1/harness/capabilities", {
+        headers: { ...helm, origin: "https://app.example.test" },
+      }),
+      env,
+    );
+    expect(allowedGet.status).toBe(200);
+    expect(allowedGet.headers.get("access-control-allow-origin")).toBe("https://app.example.test");
+    expect(allowedGet.headers.get("vary")).toContain("Origin");
+
+    const deniedGet = await worker.fetch(
+      new Request("https://internal/v1/harness/capabilities", {
+        headers: { ...helm, origin: "https://evil.example.test" },
+      }),
+      env,
+    );
+    expect(deniedGet.headers.get("access-control-allow-origin")).toBeNull();
   });
 });

@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/pacegate-logo-dark.svg">
-  <img src="assets/pacegate-logo-light.svg" alt="PaceGate" width="360"/>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/pacehelm-logo-dark.svg">
+  <img src="assets/pacehelm-logo-light.svg" alt="PaceHelm" width="360"/>
 </picture>
 
 <p>An open, cache-safe <strong>lifecycle &amp; compute harness</strong> for stateful AI agents.</p>
@@ -22,7 +22,7 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-[![CI](https://github.com/vincent-lxc/pacegate/actions/workflows/ci.yml/badge.svg)](https://github.com/vincent-lxc/pacegate/actions/workflows/ci.yml)
+[![CI](https://github.com/vincent-lxc/pacehelm/actions/workflows/ci.yml/badge.svg)](https://github.com/vincent-lxc/pacehelm/actions/workflows/ci.yml)
 ![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933?logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Runtime-3178C6?logo=typescript&logoColor=white)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
@@ -35,18 +35,18 @@
 
 **Bring cache-safe, quality-preserving compute routing and structured lifecycle control to stateful AI agents.**
 
-Most LLM routers assume stateless, single-turn Q&A: swapping models mid-thread invalidates provider Prompt KV-Caches, blind cascade retries collide with file edits and tool side effects, and naive token cutting degrades complex multi-step reasoning. `PaceGate` wraps multi-turn coding and tool-using agent hosts **outside each turn** — your host keeps its own runtime, tools, credentials, workspace management, and UI, while PaceGate governs planning guardrails, isolated execution, compute allocation, and verification.
+Most LLM routers assume stateless, single-turn Q&A: swapping models mid-thread invalidates provider Prompt KV-Caches, blind cascade retries collide with file edits and tool side effects, and naive token cutting degrades complex multi-step reasoning. `PaceHelm` wraps multi-turn coding and tool-using agent hosts **outside each turn** — your host keeps its own runtime, tools, credentials, workspace management, and UI, while PaceHelm governs planning guardrails, isolated execution, compute allocation, and verification.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/pacegate-contrast-dark.svg">
-    <img src="assets/pacegate-contrast-light.svg" alt="Stateless LLM routers vs PaceGate cache-safe lifecycle harness" width="100%"/>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pacehelm-contrast-dark.svg">
+    <img src="assets/pacehelm-contrast-light.svg" alt="Stateless LLM routers vs PaceHelm cache-safe lifecycle harness" width="100%"/>
   </picture>
 </p>
 
 ### Project Goals
 
-PaceGate's overarching goal is to help stateful AI agents automatically reach the **optimal balance across task completion quality, compute cost, latency, and workspace safety**:
+PaceHelm's overarching goal is to help stateful AI agents automatically reach the **optimal balance across task completion quality, compute cost, latency, and workspace safety**:
 
 - **Keep teams working within shared quotas**. Compare how many tasks finish correctly before each reset, while protecting critical work. Offline replay is available today. Live reservations are planned.
 - **Cut wasted compute without hurting hard tasks**: Match reasoning effort and model tier to task difficulty and workload type (`executionKind`) — avoiding overthinking on trivial lookups, greetings, and coordination while reserving deeper reasoning for complex multi-step work.
@@ -54,7 +54,7 @@ PaceGate's overarching goal is to help stateful AI agents automatically reach th
 - **Keep stateful workspaces clean and verifiable**: Converge underspecified goals in read-only planning before writing files, isolate multi-step builds in ephemeral workers, and replace blind full-prompt retries with grounded L1/L2 verification, human-decision gates, and targeted in-place rework.
 - **Provide an open, host-agnostic, measurable foundation**: Run **100% locally with zero external cloud dependencies** (or connect to the optional [`cloud/`](cloud/) Cloudflare Worker for edge inference, KV hot-policy updates, and daily telemetry), stay decoupled from any single runtime or model vendor, and evaluate routing policies empirically with `OptimalThinkingBench` metrics.
 
-| Dimension | Stateless routers today | With PaceGate |
+| Dimension | Stateless routers today | With PaceHelm |
 | --- | --- | --- |
 | **Prompt KV-Cache** | Swapping models mid-thread invalidates provider prefix caches and forces costly context rebuilds. | Keeps the primary model byte-fixed intra-thread (scaling `effort` / `variant`) and switches model tiers only at clean session boundaries. |
 | **Workspace Side Effects** | Naive cascade retries re-run prompts blindly even after tools modify files or spawn background jobs. | Confirms underspecified goals in read-only planning, isolates edits in ephemeral workers, and drives in-place rework before escalating. |
@@ -75,7 +75,7 @@ pnpm example
 ```
 
 <p align="center">
-  <img src="assets/pacegate-demo.gif" alt="PaceGate pnpm example terminal walkthrough" width="820"/>
+  <img src="assets/pacehelm-demo.gif" alt="PaceHelm pnpm example terminal walkthrough" width="820"/>
 </p>
 <p align="center"><sub>Captured from <code>pnpm example</code> (zero cloud / no API keys). The trailing <code>OptimalThinkingBench</code> evaluation block uses synthetic sample records for illustration.</sub></p>
 
@@ -95,17 +95,17 @@ Run `pnpm replay` after installation. The [synthetic example](examples/minimal-a
 pnpm check
 ```
 
-Runs `oxlint --deny-warnings`, TypeScript checks (`tsconfig.server.json`, `tsconfig.ui.json`, and `@pacegate/cloud`), Vitest suites (`tests/` and `cloud/test/`), and the standalone demo and quota replay.
+Runs `oxlint --deny-warnings`, TypeScript checks (`tsconfig.server.json`, `tsconfig.ui.json`, and `@pacehelm/cloud`), Vitest suites (`tests/` and `cloud/test/`), and the standalone demo and quota replay.
 
 ### Embed in your agent host
 
-Implement [`HarnessHostAdapter`](packages/shared/contracts.ts) and wrap your turn dispatcher with [`createPaceGateHost`](packages/core/host-adapter.ts):
+Implement [`HarnessHostAdapter`](packages/shared/contracts.ts) and wrap your turn dispatcher with [`createPaceHelmHost`](packages/core/host-adapter.ts):
 
 ```ts
-import { createPaceGateHost } from "pacegate/core";
+import { createPaceHelmHost } from "@pacehelm/core";
 
-const { lifecycle, routeHandler } = createPaceGateHost({
-  dataDir: "./.pacegate-data",
+const { lifecycle, routeHandler } = createPaceHelmHost({
+  dataDir: "./.pacehelm-data",
   adapter, // Implement HarnessHostAdapter (and optional isWorkerAlive for restart recovery)
   botIdForMainThread: (threadId) => threadToBot.get(threadId),
   runTurn: (botId, threadId, text, policy) => myAgent.runTurn({ botId, threadId, text, policy }),
@@ -138,11 +138,11 @@ await myAgent.runTurn({
 
 ### Optional edge worker (`cloud/`)
 
-To offload classification, hot policy distribution, and daily telemetry aggregation to Cloudflare Workers, copy [`cloud/wrangler.example.jsonc`](cloud/wrangler.example.jsonc) and expose [`createPaceGateCloudWorker`](cloud/src/worker.ts) (`/v1/harness/decide`, `/v1/harness/capabilities`, `/v1/harness/telemetry`, and policy endpoints).
+To offload classification, hot policy distribution, and daily telemetry aggregation to Cloudflare Workers, copy [`cloud/wrangler.example.jsonc`](cloud/wrangler.example.jsonc) and expose [`createPaceHelmCloudWorker`](cloud/src/worker.ts) (`/v1/harness/decide`, `/v1/harness/capabilities`, `/v1/harness/telemetry`, and policy endpoints).
 
 Configure at least one authentication secret via `wrangler secret put` (fail-closed by default):
-- `HARNESS_HMAC_SECRET` — shared HMAC-SHA256 secret for gateway-signed callers (`x-pacegate-ts` / `x-pacegate-sig`).
-- `PACEGATE_API_KEY` (or comma-separated `PACEGATE_API_TOKENS`) — direct `Authorization: Bearer <token>` caller authentication.
+- `HARNESS_HMAC_SECRET` — shared HMAC-SHA256 secret for gateway-signed callers (`x-pacehelm-ts` / `x-pacehelm-sig`).
+- `PACEHELM_API_KEY` (or comma-separated `PACEHELM_API_TOKENS`) — direct `Authorization: Bearer <token>` caller authentication.
 
 When pointing a host runtime at this Worker, `gatewayBaseUrl` **must include the `/v1` suffix** (for example, `https://your-worker.example.com/v1`).
 
@@ -172,7 +172,7 @@ flowchart LR
 
 ### Prompt-Cache-Safe Dual-Axis Allocator
 
-- **Axis A — Intra-Thread Effort & Variant Scaling**: Inside an active thread, PaceGate keeps the primary model identifier fixed to preserve provider KV prefix caches while scaling reasoning `effort` (`none` to `max`) or `variant` according to `taskDifficulty`, unless effort is pinned by the user (`pinnedEffort`).
+- **Axis A — Intra-Thread Effort & Variant Scaling**: Inside an active thread, PaceHelm keeps the primary model identifier fixed to preserve provider KV prefix caches while scaling reasoning `effort` (`none` to `max`) or `variant` according to `taskDifficulty`, unless effort is pinned by the user (`pinnedEffort`).
 - **Axis B — Cross-Boundary Model Tiering**: Switches across `fast`, `balanced`, and `flagship` tier profiles happen strictly at cache-clean boundaries (ephemeral isolated workers and `auto_fresh` new threads), supporting dynamic runtime catalogs, capability passthrough, and automatic vendor/tier inference ([`packages/shared/policy-eval.ts`](packages/shared/policy-eval.ts)).
 
 ### Adaptive Verification & Optimal-Thinking Eval
@@ -181,13 +181,13 @@ flowchart LR
   - **L0 (`none`)**: Greetings, lookups, and coordination skip verification overhead.
   - **L1 (`checkpoint`)**: Runs async multi-repo git baseline diffs (excluding `.worktrees` and pre-existing dirty files), syntax AST checks (`node --check`, HTML/ESM `<script>`, JSON, Python), and HTML asset checks. Unresolved paths mentioned in prose downgrade to non-blocking `warn` checks, and worker replies requesting user authorization or decisions pause cleanly instead of triggering rework.
   - **L2 (`full_signoff`)**: Adds grounded read-only requirement auditing over workspace diffs/excerpts and holds in `awaiting_acceptance` until user sign-off or targeted in-place rework.
-  - **Stateful Cascade (`cascade-handoff.ts`)**: When a `fast`/`balanced` isolated worker exhausts in-place rework on an L1/L2 quality failure (strictly excluding `infraFailed`, user stops, and approval waits), PaceGate builds a redacted, baseline-grounded handoff packet ([`packages/core/cascade-handoff.ts`](packages/core/cascade-handoff.ts)) and spawns a fresh `flagship` worker inheriting the original pre-task baseline—without mutating main-thread Prompt KV-Caches.
+  - **Stateful Cascade (`cascade-handoff.ts`)**: When a `fast`/`balanced` isolated worker exhausts in-place rework on an L1/L2 quality failure (strictly excluding `infraFailed`, user stops, and approval waits), PaceHelm builds a redacted, baseline-grounded handoff packet ([`packages/core/cascade-handoff.ts`](packages/core/cascade-handoff.ts)) and spawns a fresh `flagship` worker inheriting the original pre-task baseline—without mutating main-thread Prompt KV-Caches.
 - **Honest Telemetry & OptimalThinkingBench**: Records `verified_pass` and `accepted` outcomes under `completed` alongside `passed`, `accepted`, `rework`, wall-clock duration from `startedAt`, numeric `*Tokens` evaluation stats, separate `infraFailed` tracking so transport/provider failures are never miscounted as `underthinking`, and capability-gated cascade outcomes (`cascaded`, `cascadeSucceeded`) ([`cloud/src/telemetry.ts`](cloud/src/telemetry.ts), [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts)).
 
 ### Multi-Objective Scoring, Managed Inheritance & Local Usage
 
 - **Stateless Route Scoring & Exclusivity Guard**: [`packages/shared/route-scoring.ts`](packages/shared/route-scoring.ts) fuses long-horizon priors with sliding-window observations (`fuseRouteStats`) and scores eligible channels under `balanced`, `quality`, and `speed` strategies (`scoreRouteCandidates`), while [`filterByExclusivityGroup`](packages/shared/route-scoring.ts) enforces fail-closed exclusivity boundaries so sibling subscription accounts in an exclusive group are never silently rotated.
-- **Group-Level Managed Routing & Tri-State Overrides**: [`packages/shared/managed-routing.ts`](packages/shared/managed-routing.ts) (`resolveManagedRoutingPolicy`), [`packages/core/state-store.ts`](packages/core/state-store.ts), and [`packages/react-ui/GroupManagedRoutingControl.tsx`](packages/react-ui/GroupManagedRoutingControl.tsx) support group/department managed defaults with tri-state per-agent overrides (`true` / `false` / `null` inherit), read-only introspection ([`PACEGATE_LIFECYCLE_READ_EXT_ROUTES`](packages/core/session-lifecycle.ts)), and immediate client cache invalidation ([`invalidateLifecycleBotCache`](packages/react-ui/state.ts)).
+- **Group-Level Managed Routing & Tri-State Overrides**: [`packages/shared/managed-routing.ts`](packages/shared/managed-routing.ts) (`resolveManagedRoutingPolicy`), [`packages/core/state-store.ts`](packages/core/state-store.ts), and [`packages/react-ui/GroupManagedRoutingControl.tsx`](packages/react-ui/GroupManagedRoutingControl.tsx) support group/department managed defaults with tri-state per-agent overrides (`true` / `false` / `null` inherit), read-only introspection ([`PACEHELM_LIFECYCLE_READ_EXT_ROUTES`](packages/core/session-lifecycle.ts)), and immediate client cache invalidation ([`invalidateLifecycleBotCache`](packages/react-ui/state.ts)).
 - **Sanitized Execution Traces & Read-Only Retry Gating**: [`packages/shared/execution-trace.ts`](packages/shared/execution-trace.ts) (`buildExecutionTraceSummary`, `evaluateReadOnlyRetryEligibility`) strips credential/token prefixes from trace metadata and restricts branch-safe alternate-model retries to turns verified free of workspace writes, write commands, and external side effects ([`packages/react-ui/ReplyExecutionBadge.tsx`](packages/react-ui/ReplyExecutionBadge.tsx), [`packages/react-ui/ReadOnlyRetryAction.tsx`](packages/react-ui/ReadOnlyRetryAction.tsx)).
 - **Privacy-Safe Local Usage & 429 Cooldowns**: [`packages/shared/local-usage.ts`](packages/shared/local-usage.ts) (`aggregateLocalUsageSummary`, `computeRateLimitCooldown`), `GET /api/ext/session-lifecycle/local-usage`, and [`packages/react-ui/LocalUsageSummaryRow.tsx`](packages/react-ui/LocalUsageSummaryRow.tsx) report bounded 5h/24h local invocation counts and header/backoff rate-limit cooldown countdowns alongside an optional host-provided HTTPS link—without reading credential files or calling undocumented provider endpoints.
 
@@ -195,8 +195,8 @@ flowchart LR
 <summary>Repository layout</summary>
 
 ```text
-pacegate/
-├── assets/pacegate-logo-{light,dark}.svg   # Theme-aware wordmark SVGs
+pacehelm/
+├── assets/pacehelm-logo-{light,dark}.svg   # Theme-aware wordmark SVGs
 ├── packages/
 │   ├── shared/                             # Runtime-agnostic Zod contracts, policy, scoring & eval
 │   │   ├── contracts.ts                    # Phases, Decisions, HarnessHostAdapter, redaction helpers
@@ -222,7 +222,7 @@ pacegate/
 │   │   ├── state-store.ts                  # Atomic JSON persistence, tri-state overrides & stale worker recovery
 │   │   ├── eval-client.ts                  # Redacted evaluation feedback capture client
 │   │   ├── session-lifecycle.ts            # Lifecycle HTTP routes (state, toggle, retry, local-usage, eval)
-│   │   ├── host-adapter.ts                 # createPaceGateHost / createHarnessHost wrapper
+│   │   ├── host-adapter.ts                 # createPaceHelmHost / createHarnessHost wrapper
 │   │   └── index.ts                        # Core runtime public exports
 │   └── react-ui/                           # React widgets & Tier-1 i18n (en / zh-Hans / zh-Hant)
 │       ├── ChatLifecycleSlots.tsx          # Composer dock & compaction lifecycle integration slots
@@ -238,9 +238,9 @@ pacegate/
 │       ├── FeatureEvalModal.tsx            # Redacted feedback modal with rating-grouped quick tags
 │       ├── {api,i18n,registry,state,transport,index}.ts
 │       └── locales/{en,zh-Hans,zh-Hant}.json
-├── cloud/                                  # Optional Cloudflare Worker (@pacegate/cloud)
-│   ├── wrangler.example.jsonc              # Template config (Workers AI + PaceGateStateDO + KV policy/telemetry)
-│   └── src/                                # createPaceGateCloudWorker, decider, policy & telemetry
+├── cloud/                                  # Optional Cloudflare Worker (@pacehelm/cloud)
+│   ├── wrangler.example.jsonc              # Template config (Workers AI + PaceHelmStateDO + KV policy/telemetry)
+│   └── src/                                # createPaceHelmCloudWorker, decider, policy & telemetry
 ├── examples/minimal-agent/                 # Zero-cloud standalone lifecycle, eval & quota replay demos
 │   ├── demo.ts                             # End-to-end clarifying -> isolated -> L1 verify -> OTB eval demo
 │   └── replay.ts                           # Synthetic shared-quota & accuracy baseline replay script
@@ -253,17 +253,17 @@ pacegate/
 
 ## Research Foundation & Citations
 
-PaceGate's routing policies, verification escalation, and evaluation suite build on five papers and preprints. Empirical benchmark claims in those papers belong exclusively to the original authors and experimental setups; the table below clarifies what PaceGate **implements directly in code**, **adapts architecturally for stateful agents**, or **tracks on its roadmap**.
+PaceHelm's routing policies, verification escalation, and evaluation suite build on five papers and preprints. Empirical benchmark claims in those papers belong exclusively to the original authors and experimental setups; the table below clarifies what PaceHelm **implements directly in code**, **adapts architecturally for stateful agents**, or **tracks on its roadmap**.
 
-| Research Paper | Core Idea | Integration Status in PaceGate | Mapping in Code / Roadmap |
+| Research Paper | Core Idea | Integration Status in PaceHelm | Mapping in Code / Roadmap |
 | --- | --- | --- | --- |
 | **RouteLLM** — Ong et al. (ICLR 2025, [`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)) | Preference-trained routing between weak and strong models to balance quality and cost. | **Research Inspiration + Roadmap (`v0.4–v1.0`)** | Current `v0.1–v0.2` uses rule-based dual-axis policies ([`policy-eval.ts`](packages/shared/policy-eval.ts)) and stateless multi-objective scoring ([`route-scoring.ts`](packages/shared/route-scoring.ts)) while collecting acceptance/rework telemetry ([`telemetry.ts`](cloud/src/telemetry.ts)) to prepare for preference-trained marginal-gain routing. |
-| **FrugalGPT** — Chen, Zaharia, & Zou (Stanford, [`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)) | Cascaded escalation triggered by a scoring step after a smaller model responds. | **Adapted Pattern Implemented (`v0.1` In-Place Rework + `v0.3` Stateful Cascade)** | Because blind full-prompt retries break stateful tool edits, PaceGate combines `L1`/`L2` in-place rework ([`verification-engine.ts`](packages/core/verification-engine.ts)) with bounded baseline-grounded tier escalation ([`cascade-handoff.ts`](packages/core/cascade-handoff.ts), [`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)). |
+| **FrugalGPT** — Chen, Zaharia, & Zou (Stanford, [`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)) | Cascaded escalation triggered by a scoring step after a smaller model responds. | **Adapted Pattern Implemented (`v0.1` In-Place Rework + `v0.3` Stateful Cascade)** | Because blind full-prompt retries break stateful tool edits, PaceHelm combines `L1`/`L2` in-place rework ([`verification-engine.ts`](packages/core/verification-engine.ts)) with bounded baseline-grounded tier escalation ([`cascade-handoff.ts`](packages/core/cascade-handoff.ts), [`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)). |
 | **LLMRouterBench** — Li et al. (Findings of ACL 2026, [`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)) | Compare routing accuracy across datasets. | Offline accuracy, cost & Pareto metrics | [benchmarkRouting](packages/shared/routing-benchmark.ts) implements §3.4 accuracy ratios with an expected random baseline, plus optional cost-weighted utility, `byDataset`/`byDifficulty` stratification, and non-dominated Pareto frontier reporting. |
 | **[Adaptive LLM Routing under Budget Constraints](https://arxiv.org/abs/2508.21141)** — Panda et al. (2025) | Contextual bandits and online budget allocation. | Research direction | Shared reset windows are our simulation extension. No online learning is enabled. |
 | **OptimalThinkingBench** — Aggarwal et al. (Meta FAIR & CMU, [`arXiv:2508.13141`](https://arxiv.org/abs/2508.13141)) | Jointly evaluating overthinking on simple tasks and underthinking on hard tasks so token savings do not mask quality loss. | **Directly Implemented (Offline Evaluator + Online Tagging)** | [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts) implements exact closed-form $\text{AUC}_{\text{OAC}}$ over `[0, B_max]`, optional `thinkingTokens`, $\text{Score}_{\text{ut}}$, and $F_1^{\text{otb}}$ (`evaluateOptimalThinking`) alongside online `classifyThinkingBalance` tagging that flags non-infra quality failures across all difficulties while excluding infrastructure errors (`infraFailed`). |
 
-If your work builds on PaceGate or its underlying evaluation metrics, please cite PaceGate alongside the foundational papers below (see [Citation](#citation)).
+If your work builds on PaceHelm or its underlying evaluation metrics, please cite PaceHelm alongside the foundational papers below (see [Citation](#citation)).
 
 ---
 
@@ -284,14 +284,14 @@ Contributions are welcome! Start with **[CONTRIBUTING.md](CONTRIBUTING.md)** for
 
 ## Citation
 
-If you find PaceGate useful in your research or engineering systems, please cite it:
+If you find PaceHelm useful in your research or engineering systems, please cite it:
 
 ```bibtex
-@misc{pacegate2026,
-  title={PaceGate: Cache-Safe Session Lifecycle and Adaptive Compute Harness for Stateful AI Agents},
-  author={PaceGate Contributors},
+@misc{pacehelm2026,
+  title={PaceHelm: Cache-Safe Session Lifecycle and Adaptive Compute Harness for Stateful AI Agents},
+  author={PaceHelm Contributors},
   year={2026},
-  howpublished={\url{https://github.com/vincent-lxc/pacegate}}
+  howpublished={\url{https://github.com/vincent-lxc/pacehelm}}
 }
 ```
 

@@ -1,4 +1,4 @@
-import { PaceGateStateDO } from "../src/telemetry.ts";
+import { PaceHelmStateDO } from "../src/telemetry.ts";
 
 export const POLICIES_NONE: Record<string, string> = {};
 
@@ -132,9 +132,9 @@ export function mockStateDoNamespace(): {
   getScheduledAlarm: (name: string) => number | null;
   triggerAlarm: (name: string) => Promise<void>;
 } {
-  const instances = new Map<string, PaceGateStateDO>();
+  const instances = new Map<string, PaceHelmStateDO>();
   const alarms = new Map<string, number | null>();
-  const getOrCreate = (name: string): PaceGateStateDO => {
+  const getOrCreate = (name: string): PaceHelmStateDO => {
     const existing = instances.get(name);
     if (existing) return existing;
     const sql = createFakeSqlStorage();
@@ -148,7 +148,7 @@ export function mockStateDoNamespace(): {
         },
       },
     } as unknown as DurableObjectState;
-    const inst = new PaceGateStateDO(state);
+    const inst = new PaceHelmStateDO(state);
     instances.set(name, inst);
     return inst;
   };
@@ -168,7 +168,7 @@ export function mockStateDoNamespace(): {
     getTelemetryBucket: async (day: string, bucketKey: string) => {
       const inst = getOrCreate(`telemetry:${day}`);
       const res = await inst.fetch(
-        new Request(`https://pacegate-state-do/telemetry?key=${encodeURIComponent(bucketKey)}`),
+        new Request(`https://pacehelm-state-do/telemetry?key=${encodeURIComponent(bucketKey)}`),
       );
       if (!res.ok) return null;
       const body = (await res.json()) as { bucket?: Record<string, unknown> };

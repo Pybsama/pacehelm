@@ -704,7 +704,7 @@ export class SessionLifecycleJudgeClient {
             headers: {
               authorization: `Bearer ${gw.token}`,
               "content-type": "application/json",
-              "x-pacegate-seam": "sessionLifecycle",
+              "x-pacehelm-seam": "sessionLifecycle",
               ...(!gw.useHarnessEndpoint ? this.legacySeamHeaders() : {}),
             },
             body: JSON.stringify(
@@ -740,7 +740,7 @@ export class SessionLifecycleJudgeClient {
             headers: {
               authorization: `Bearer ${gw.token}`,
               "content-type": "application/json",
-              "x-pacegate-seam": "sessionLifecycle",
+              "x-pacehelm-seam": "sessionLifecycle",
               ...this.legacySeamHeaders(),
             },
             body: JSON.stringify({ state, model: fallbackModel, questions }),
@@ -1029,7 +1029,7 @@ export class SessionLifecycleJudgeClient {
             headers: {
               authorization: `Bearer ${gw.token}`,
               "content-type": "application/json",
-              "x-pacegate-seam": "sessionLifecycle",
+              "x-pacehelm-seam": "sessionLifecycle",
               ...(!gw.useHarnessEndpoint ? this.legacySeamHeaders() : {}),
             },
             body: JSON.stringify(

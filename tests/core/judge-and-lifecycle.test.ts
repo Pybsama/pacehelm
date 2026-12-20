@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectSessionLifecycleContext, FeatureEvalClient } from "../../packages/core/eval-client.ts";
-import { createHarnessHost, createPaceGateHost } from "../../packages/core/host-adapter.ts";
+import { createHarnessHost, createPaceHelmHost } from "../../packages/core/host-adapter.ts";
 import { createSessionLifecycle } from "../../packages/core/index.ts";
 import {
   BREAKER_503_COOLDOWN_MS,
@@ -27,7 +27,7 @@ import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts"
 const createdDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "pacegate-lifecycle-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "pacehelm-lifecycle-test-"));
   createdDirs.push(dir);
   return dir;
 }
@@ -771,7 +771,7 @@ describe("FeatureEvalClient redaction and context modes", () => {
             available: true,
             provider: "workersai",
             model: "edge-decider",
-            policyVersion: "pacegate-default-v1",
+            policyVersion: "pacehelm-default-v1",
             seams: ["sessionLifecycle"],
             limits: { maxStateBytes: 24_000, maxBodyBytes: 65_536 },
             features: { taskDifficultySignal: true, hotPolicyKv: true, telemetry: true },
@@ -887,14 +887,14 @@ describe("FeatureEvalClient redaction and context modes", () => {
     expect(afterFresh.turnsSinceFreshOrCompact).toBe(0);
   });
 
-  it("wires createPaceGateHost cleanly across spawn, deferred cleanup, and manual fresh reset", async () => {
+  it("wires createPaceHelmHost cleanly across spawn, deferred cleanup, and manual fresh reset", async () => {
     const dir = makeTempDir();
     const deletedIds: string[] = [];
     const interruptedIds: string[] = [];
     const notices: string[] = [];
     let workerSeq = 0;
 
-    const host = createPaceGateHost({
+    const host = createPaceHelmHost({
       dataDir: dir,
       adapter: {
         getAuthContext: () => ({
@@ -1645,7 +1645,7 @@ describe("FeatureEvalClient redaction and context modes", () => {
   });
 });
 
-describe("Signal-Decision Router & PaceGateHostAdapter", () => {
+describe("Signal-Decision Router & PaceHelmHostAdapter", () => {
   it("forbids external implementation_plan.md artifacts in VOLATILE_CLARIFYING_PROTOCOL and sets Layer 0 taskDifficulty", async () => {
     expect(VOLATILE_CLARIFYING_PROTOCOL).toContain("implementation_plan.md");
     expect(VOLATILE_CLARIFYING_PROTOCOL).toContain("inline chat reply text");
@@ -1785,7 +1785,7 @@ describe("Signal-Decision Router & PaceGateHostAdapter", () => {
     expect(legacyUrls.some((u) => u.endsWith("/systemone"))).toBe(true);
   });
 
-  it("applies TurnExecutionPolicy across Codex, Gemini variants, Grok plan guardrails, and PaceGateHostAdapter", async () => {
+  it("applies TurnExecutionPolicy across Codex, Gemini variants, Grok plan guardrails, and PaceHelmHostAdapter", async () => {
     const dir = makeTempDir();
     const spawnedPolicies: Array<{ brief: string; policy: TurnExecutionPolicy }> = [];
     let runtimeDriver = "codex";
@@ -3862,7 +3862,7 @@ describe("Isolated worker hardening (interrupt propagation, host APIs, concurren
     expect(reloaded.getThread("th-retry").turnsSinceFreshOrCompact).toBe(7);
   });
 
-  it("isolates throwing onFlushError callbacks without unhandled rejections or runaway retries (Harbor QA P2-2)", async () => {
+  it("isolates throwing onFlushError callbacks without unhandled rejections or runaway retries", async () => {
     const dir = makeTempDir();
     writeFileSync(join(dir, "session-lifecycle"), "obstruct mkdir");
     let calls = 0;

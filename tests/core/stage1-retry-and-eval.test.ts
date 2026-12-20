@@ -2,9 +2,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectSessionLifecycleContext, FeatureEvalClient } from "../../packages/core/eval-client.ts";
 import {
-  createPaceGateHost,
+  createPaceHelmHost,
   createSessionLifecycle,
-  PACEGATE_LIFECYCLE_EXT_ROUTES,
+  PACEHELM_LIFECYCLE_EXT_ROUTES,
   SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH,
 } from "../../packages/core/index.ts";
 import { SessionLifecycleStore } from "../../packages/core/state-store.ts";
@@ -16,7 +16,7 @@ import {
   invokeLifecycleRoute,
 } from "./lifecycle-test-helpers.ts";
 
-const tempDirs = createTempDirTracker("pacegate-stage1-");
+const tempDirs = createTempDirTracker("pacehelm-stage1-");
 const makeTempDir = tempDirs.makeTempDir;
 const invokeRoute = invokeLifecycleRoute;
 
@@ -26,8 +26,8 @@ afterEach(() => {
 
 describe("Stage 1 retry-with-model route and message-scoped feature-eval attribution", () => {
   it("exposes canonical route list and enforces auth, strict schema, 501 fallback, and 400/409/200 host outcomes", async () => {
-    expect(PACEGATE_LIFECYCLE_EXT_ROUTES).toContain(SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH);
-    expect(PACEGATE_LIFECYCLE_EXT_ROUTES).toContain("/api/ext/feature-eval/feedback");
+    expect(PACEHELM_LIFECYCLE_EXT_ROUTES).toContain(SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH);
+    expect(PACEHELM_LIFECYCLE_EXT_ROUTES).toContain("/api/ext/feature-eval/feedback");
 
     let nextBody: unknown = null;
     const baseDeps = (
@@ -418,9 +418,9 @@ describe("Stage 1 retry-with-model route and message-scoped feature-eval attribu
     expect(parsedHuge.capturedContext.meta.execution.model).toBe("model-balanced");
     expect(parsedHuge.capturedContext.decision.decisionId).toBe("dec_huge_1");
 
-    // 4. createPaceGateHost forwards retryReadOnlyReply cleanly
+    // 4. createPaceHelmHost forwards retryReadOnlyReply cleanly
     const passSym = Symbol("pass");
-    const wrapped = createPaceGateHost({
+    const wrapped = createPaceHelmHost({
       dataDir: makeTempDir(),
       adapter,
       botIdForMainThread: () => "bot-1",

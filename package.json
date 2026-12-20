@@ -1,16 +1,26 @@
 {
-  "name": "pacegate",
+  "name": "@pacehelm/core",
   "version": "0.1.0",
   "description": "Cache-safe session lifecycle control plane, adaptive verification loop, and dual-axis compute router for stateful AI agents.",
   "license": "Apache-2.0",
   "type": "module",
-  "repository": "https://github.com/vincent-lxc/pacegate",
-  "homepage": "https://github.com/vincent-lxc/pacegate",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vincent-lxc/pacehelm.git"
+  },
+  "homepage": "https://github.com/vincent-lxc/pacehelm#readme",
   "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=22"
   },
   "exports": {
+    ".": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
     "./shared": {
       "types": "./dist/shared/index.d.ts",
       "import": "./dist/shared/index.js"
@@ -36,13 +46,13 @@
   ],
   "scripts": {
     "lint": "oxlint --deny-warnings cloud packages examples scripts tests",
-    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.ui.json --noEmit && pnpm --filter @pacegate/cloud check",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.ui.json --noEmit && pnpm --filter @pacehelm/cloud check",
     "build": "node scripts/build-dist.mjs",
     "prepack": "npm run build",
     "pack:smoke": "node scripts/smoke-pack.mjs",
     "test": "pnpm test:core && pnpm test:cloud",
     "test:core": "vitest run --config vitest.config.ts",
-    "test:cloud": "pnpm --filter @pacegate/cloud test",
+    "test:cloud": "pnpm --filter @pacehelm/cloud test",
     "replay": "node examples/minimal-agent/replay.ts",
     "example": "node examples/minimal-agent/demo.ts",
     "bench:traces": "node examples/trace-benchmark/run.ts",

@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/pacegate-logo-dark.svg">
-  <img src="assets/pacegate-logo-light.svg" alt="PaceGate" width="360"/>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/pacehelm-logo-dark.svg">
+  <img src="assets/pacehelm-logo-light.svg" alt="PaceHelm" width="360"/>
 </picture>
 
 <p>面向有状态 AI Agent 的开源、缓存友好型<strong>生命周期与自适应算力调度底座</strong>。</p>
@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="#关于-pacegate">关于与目标</a> |
+  <a href="#关于-pacehelm">关于与目标</a> |
   <a href="#快速开始">快速开始</a> |
   <a href="#工作原理">工作原理</a> |
   <a href="#研究基础与论文引用说明">研究与论文引用</a> |
@@ -22,7 +22,7 @@
   <a href="#参与贡献">参与贡献</a>
 </p>
 
-[![CI](https://github.com/vincent-lxc/pacegate/actions/workflows/ci.yml/badge.svg)](https://github.com/vincent-lxc/pacegate/actions/workflows/ci.yml)
+[![CI](https://github.com/vincent-lxc/pacehelm/actions/workflows/ci.yml/badge.svg)](https://github.com/vincent-lxc/pacehelm/actions/workflows/ci.yml)
 ![Node >= 22](https://img.shields.io/badge/Node-%3E%3D22-339933?logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Runtime-3178C6?logo=typescript&logoColor=white)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
@@ -31,22 +31,22 @@
 
 ---
 
-## 关于 PaceGate
+## 关于 PaceHelm
 
 **为有状态 AI Agent 提供缓存安全、不损质量的自适应算力路由与结构化生命周期控制。**
 
-现有的大多数 LLM 路由器面向的是无状态单轮问答：在多轮会话中直接切换模型会破坏供应商 Prompt KV-Cache，盲目级联重试会与文件修改和工具副作用冲突，单纯压低 token 消耗又会损伤复杂多步推理。`PaceGate` 在多轮编程与工具调用 Agent 宿主的**每一轮外部**包裹一层生命周期与路由控制面——宿主继续保有自己的运行时、工具集、凭据、工作区管理与界面，而由 PaceGate 统一负责规划护栏、隔离执行、算力调度与验收闭环。
+现有的大多数 LLM 路由器面向的是无状态单轮问答：在多轮会话中直接切换模型会破坏供应商 Prompt KV-Cache，盲目级联重试会与文件修改和工具副作用冲突，单纯压低 token 消耗又会损伤复杂多步推理。`PaceHelm` 在多轮编程与工具调用 Agent 宿主的**每一轮外部**包裹一层生命周期与路由控制面——宿主继续保有自己的运行时、工具集、凭据、工作区管理与界面，而由 PaceHelm 统一负责规划护栏、隔离执行、算力调度与验收闭环。
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/pacegate-contrast-dark.svg">
-    <img src="assets/pacegate-contrast-light.svg" alt="传统无状态 LLM 路由器与 PaceGate 缓存安全生命周期底座对比" width="100%"/>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pacehelm-contrast-dark.svg">
+    <img src="assets/pacehelm-contrast-light.svg" alt="传统无状态 LLM 路由器与 PaceHelm 缓存安全生命周期底座对比" width="100%"/>
   </picture>
 </p>
 
 ### 项目目标
 
-PaceGate 的核心目标，是让有状态、多轮工具调用的 AI Agent 自动在**完成质量、推理成本、响应速度与工作区安全**之间达到最优平衡：
+PaceHelm 的核心目标，是让有状态、多轮工具调用的 AI Agent 自动在**完成质量、推理成本、响应速度与工作区安全**之间达到最优平衡：
 
 - **提高共享额度下的团队完成量**。比较每次额度恢复前正确完成的任务数，优先保障关键工作。当前支持离线回放，在线预留仍在规划中。
 - **控成本而不损复杂任务质量**：根据任务难度与工作类型（`executionKind`）动态匹配推理强度与模型档位——避免在简单问答、寒暄与流程协调上过度思考（`overthinking`），同时为复杂多步工程任务保留足够算力，防止欠思考（`underthinking`）。
@@ -54,7 +54,7 @@ PaceGate 的核心目标，是让有状态、多轮工具调用的 AI Agent 自�
 - **保护工作区，让有副作用的执行可收敛、可验收**：宽泛目标先在只读规划阶段澄清再动文件，多步构建隔离在临时 Worker 中执行，并用基于工作区差异的 L1/L2 验证、人工决策门禁和原地增量返工替代盲目整轮重跑。
 - **提供开源、宿主无关、可量化的工程底座**：支持**零外部云依赖 100% 本地运行**（亦可按需接入可选的 [`cloud/`](cloud/) Cloudflare Worker 开启边缘判定、KV 热更新策略与每日遥测），不绑定特定 Agent 框架或单一模型厂商，并通过内置的 `OptimalThinkingBench` 指标持续量化与校准路由策略。
 
-| 维度 | 传统无状态路由器 | 接入 PaceGate 后 |
+| 维度 | 传统无状态路由器 | 接入 PaceHelm 后 |
 | --- | --- | --- |
 | **Prompt KV-Cache** | 会话中途切换模型会破坏供应商前缀缓存，迫使整段上下文重建。 | 会话内部保持主模型逐字节不变（仅调节 `effort` / `variant`），只在干净的会话边界切换模型档位。 |
 | **工作区副作用** | 简单“级联重试”会在工具已修改文件或启动后台任务后盲目整轮重跑。 | 先在只读规划阶段收敛模糊目标，将写盘修改隔离到临时 Worker，优先在原地返工修复。 |
@@ -75,7 +75,7 @@ pnpm example
 ```
 
 <p align="center">
-  <img src="assets/pacegate-demo.gif" alt="PaceGate pnpm example 零云端交互演示" width="820"/>
+  <img src="assets/pacehelm-demo.gif" alt="PaceHelm pnpm example 零云端交互演示" width="820"/>
 </p>
 <p align="center"><sub>录制自真实 <code>pnpm example</code> 输出（零云端 / 无需 API Key）。末尾 <code>OptimalThinkingBench</code> 评估块使用合成示范样本，仅用于展示计算流程。</sub></p>
 
@@ -95,17 +95,17 @@ pnpm example
 pnpm check
 ```
 
-依次执行 `oxlint --deny-warnings`、TypeScript 类型检查（`tsconfig.server.json`、`tsconfig.ui.json` 与 `@pacegate/cloud`）、Vitest 测试套件（`tests/` 与 `cloud/test/`）以及独立示例和额度回放。
+依次执行 `oxlint --deny-warnings`、TypeScript 类型检查（`tsconfig.server.json`、`tsconfig.ui.json` 与 `@pacehelm/cloud`）、Vitest 测试套件（`tests/` 与 `cloud/test/`）以及独立示例和额度回放。
 
 ### 接入你自己的 Agent Host
 
-实现 [`HarnessHostAdapter`](packages/shared/contracts.ts) 契约，并用 [`createPaceGateHost`](packages/core/host-adapter.ts) 包裹每轮调度入口：
+实现 [`HarnessHostAdapter`](packages/shared/contracts.ts) 契约，并用 [`createPaceHelmHost`](packages/core/host-adapter.ts) 包裹每轮调度入口：
 
 ```ts
-import { createPaceGateHost } from "pacegate/core";
+import { createPaceHelmHost } from "@pacehelm/core";
 
-const { lifecycle, routeHandler } = createPaceGateHost({
-  dataDir: "./.pacegate-data",
+const { lifecycle, routeHandler } = createPaceHelmHost({
+  dataDir: "./.pacehelm-data",
   adapter, // 实现 HarnessHostAdapter（可选实现 isWorkerAlive 以支持重启自愈）
   botIdForMainThread: (threadId) => threadToBot.get(threadId),
   runTurn: (botId, threadId, text, policy) => myAgent.runTurn({ botId, threadId, text, policy }),
@@ -138,11 +138,11 @@ await myAgent.runTurn({
 
 ### 可选边缘 Worker（`cloud/`）
 
-如需将分类判定、热策略下发与每日遥测聚合部署到 Cloudflare Workers，可参考 [`cloud/wrangler.example.jsonc`](cloud/wrangler.example.jsonc) 并通过 [`createPaceGateCloudWorker`](cloud/src/worker.ts) 暴露 `/v1/harness/decide`、`/v1/harness/capabilities`、`/v1/harness/telemetry` 等端点。
+如需将分类判定、热策略下发与每日遥测聚合部署到 Cloudflare Workers，可参考 [`cloud/wrangler.example.jsonc`](cloud/wrangler.example.jsonc) 并通过 [`createPaceHelmCloudWorker`](cloud/src/worker.ts) 暴露 `/v1/harness/decide`、`/v1/harness/capabilities`、`/v1/harness/telemetry` 等端点。
 
 部署时请至少通过 `wrangler secret put` 配置一种鉴权密钥（默认 Fail-Closed 拒绝未授权请求）：
-- `HARNESS_HMAC_SECRET` — 供网关 HMAC-SHA256 签名调用使用（`x-pacegate-ts` / `x-pacegate-sig`）。
-- `PACEGATE_API_KEY`（或逗号分隔的 `PACEGATE_API_TOKENS`）— 供直连 `Authorization: Bearer <token>` 调用使用。
+- `HARNESS_HMAC_SECRET` — 供网关 HMAC-SHA256 签名调用使用（`x-pacehelm-ts` / `x-pacehelm-sig`）。
+- `PACEHELM_API_KEY`（或逗号分隔的 `PACEHELM_API_TOKENS`）— 供直连 `Authorization: Bearer <token>` 调用使用。
 
 宿主侧配置 `gatewayBaseUrl` 时**必须包含 `/v1` 后缀**（例如 `https://your-worker.example.com/v1`）。
 
@@ -181,13 +181,13 @@ flowchart LR
   - **L0（`none`）**：问候、问答与协调通知跳过验证。
   - **L1（`checkpoint`）**：执行异步多仓 Git 基线比对（忽略 `.worktrees` 与任务前既有脏文件）、语法 AST 校验（`node --check`、HTML/ESM `<script>`、JSON、Python）与 HTML 本地资源检查；正文顺带提及但未在工作区命中的路径降级为非阻塞 `warn`，识别到 Worker 正在等待用户授权或拍板时跳过无改动判退。
   - **L2（`full_signoff`）**：基于真实代码差异与摘录执行只读独立需求审计，并在 `awaiting_acceptance` 挂起等待用户签收或原地返工。
-  - **有状态级联（`cascade-handoff.ts`）**：当 `fast`/`balanced` 隔离 Worker 在 L1/L2 质量类校验失败且用尽原地返工后（严格排除 `infraFailed`、人工停止与授权等待），PaceGate 构造继承任务前原始基线的脱敏交接包（[`packages/core/cascade-handoff.ts`](packages/core/cascade-handoff.ts)），在干净边界拉起高档位（`flagship`）隔离 Worker 增量续做，绝不在主线程中途换模。
+  - **有状态级联（`cascade-handoff.ts`）**：当 `fast`/`balanced` 隔离 Worker 在 L1/L2 质量类校验失败且用尽原地返工后（严格排除 `infraFailed`、人工停止与授权等待），PaceHelm 构造继承任务前原始基线的脱敏交接包（[`packages/core/cascade-handoff.ts`](packages/core/cascade-handoff.ts)），在干净边界拉起高档位（`flagship`）隔离 Worker 增量续做，绝不在主线程中途换模。
 - **准确遥测与 OptimalThinkingBench**：在 [`cloud/src/telemetry.ts`](cloud/src/telemetry.ts) 中把 `verified_pass` 与 `accepted` 计入 `completed` 并记录 `passed`、`accepted`、`rework`、由 `startedAt` 起算的真实耗时、保留数值型 `*Tokens` 统计，将基础设施异常（`infraFailed`）与推理不足（`underthinking`）拆开统计（[`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts)），并以能力门控方式单独累计级联次数与终态成功率（`cascaded`、`cascadeSucceeded`）。
 
 ### 多目标选路、分组托管继承与合规本机用量
 
 - **无状态选路打分与互斥组护栏**：[`packages/shared/route-scoring.ts`](packages/shared/route-scoring.ts) 将长期先验与近期滑窗观测融合（`fuseRouteStats`），按 `balanced`（省额均衡）、`quality`（质量优先）与 `speed`（速度优先）三档策略对候选通道打分（`scoreRouteCandidates`），并通过 [`filterByExclusivityGroup`](packages/shared/route-scoring.ts) 严格执行互斥边界，防止同组多订阅账号之间被静默轮换。
-- **分组默认托管与三态覆写**：[`packages/shared/managed-routing.ts`](packages/shared/managed-routing.ts)（`resolveManagedRoutingPolicy`）、[`packages/core/state-store.ts`](packages/core/state-store.ts) 与 [`packages/react-ui/GroupManagedRoutingControl.tsx`](packages/react-ui/GroupManagedRoutingControl.tsx) 支持分组/部门级一键托管与策略继承、单 Agent 三态覆写（显式开启 `true` / 关闭 `false` / 继承 `null`）、只读路由白名单（[`PACEGATE_LIFECYCLE_READ_EXT_ROUTES`](packages/core/session-lifecycle.ts)）与即时缓存失效（[`invalidateLifecycleBotCache`](packages/react-ui/state.ts)）。
+- **分组默认托管与三态覆写**：[`packages/shared/managed-routing.ts`](packages/shared/managed-routing.ts)（`resolveManagedRoutingPolicy`）、[`packages/core/state-store.ts`](packages/core/state-store.ts) 与 [`packages/react-ui/GroupManagedRoutingControl.tsx`](packages/react-ui/GroupManagedRoutingControl.tsx) 支持分组/部门级一键托管与策略继承、单 Agent 三态覆写（显式开启 `true` / 关闭 `false` / 继承 `null`）、只读路由白名单（[`PACEHELM_LIFECYCLE_READ_EXT_ROUTES`](packages/core/session-lifecycle.ts)）与即时缓存失效（[`invalidateLifecycleBotCache`](packages/react-ui/state.ts)）。
 - **脱敏执行追踪与只读分支重试门禁**：[`packages/shared/execution-trace.ts`](packages/shared/execution-trace.ts)（`buildExecutionTraceSummary`、`evaluateReadOnlyRetryEligibility`）剥离追踪元信息中的敏感前缀与凭据片段，并仅对无工作区写盘、无写入命令且无外部副作用的只读回复开放换模型重试入口（[`packages/react-ui/ReplyExecutionBadge.tsx`](packages/react-ui/ReplyExecutionBadge.tsx)、[`packages/react-ui/ReadOnlyRetryAction.tsx`](packages/react-ui/ReadOnlyRetryAction.tsx)）。
 - **合规本机调用摘要与 429 冷却态**：[`packages/shared/local-usage.ts`](packages/shared/local-usage.ts)（`aggregateLocalUsageSummary`、`computeRateLimitCooldown`）、`GET /api/ext/session-lifecycle/local-usage` 与 [`packages/react-ui/LocalUsageSummaryRow.tsx`](packages/react-ui/LocalUsageSummaryRow.tsx) 汇总 5 小时 / 24 小时本机已调用量与基于响应头或退避估算的限流冷却倒计时，并支持可选的宿主 HTTPS 用量外链——不读取本地私有认证文件，也不调用未公开供应商接口。
 
@@ -195,8 +195,8 @@ flowchart LR
 <summary>仓库目录结构</summary>
 
 ```text
-pacegate/
-├── assets/pacegate-logo-{light,dark}.svg   # 明暗双主题 SVG 标识
+pacehelm/
+├── assets/pacehelm-logo-{light,dark}.svg   # 明暗双主题 SVG 标识
 ├── packages/
 │   ├── shared/                             # 运行时无关（无宿主/浏览器耦合）的 Zod 契约、策略与评估模块
 │   │   ├── contracts.ts                    # 阶段状态、决策结构、HarnessHostAdapter 与脱敏工具
@@ -222,7 +222,7 @@ pacegate/
 │   │   ├── state-store.ts                  # 原子 JSON 持久化、三态覆写与过期 Worker 清理
 │   │   ├── eval-client.ts                  # 脱敏评估反馈采集客户端
 │   │   ├── session-lifecycle.ts            # 生命周期 HTTP 路由（state、toggle、retry、local-usage、eval）
-│   │   ├── host-adapter.ts                 # createPaceGateHost / createHarnessHost 封装
+│   │   ├── host-adapter.ts                 # createPaceHelmHost / createHarnessHost 封装
 │   │   └── index.ts                        # Core 运行时公共导出入口
 │   └── react-ui/                           # React UI 组件与 Tier-1 三语包（en / zh-Hans / zh-Hant）
 │       ├── ChatLifecycleSlots.tsx          # 对话输入区与上下文压缩生命周期插槽
@@ -238,9 +238,9 @@ pacegate/
 │       ├── FeatureEvalModal.tsx            # 按评分分档快捷标签的脱敏反馈弹窗
 │       ├── {api,i18n,registry,state,transport,index}.ts
 │       └── locales/{en,zh-Hans,zh-Hant}.json
-├── cloud/                                  # 可选 Cloudflare Worker (@pacegate/cloud)
-│   ├── wrangler.example.jsonc              # 模板配置（Workers AI + PaceGateStateDO + KV 策略与遥测）
-│   └── src/                                # createPaceGateCloudWorker、判定器、策略与遥测
+├── cloud/                                  # 可选 Cloudflare Worker (@pacehelm/cloud)
+│   ├── wrangler.example.jsonc              # 模板配置（Workers AI + PaceHelmStateDO + KV 策略与遥测）
+│   └── src/                                # createPaceHelmCloudWorker、判定器、策略与遥测
 ├── examples/minimal-agent/                 # 零云端依赖的独立演示脚本
 │   ├── demo.ts                             # 澄清 -> 隔离执行 -> L1 验收 -> OTB 评估完整演示
 │   └── replay.ts                           # 合成共享额度回放与准确率基线对比脚本
@@ -253,20 +253,20 @@ pacegate/
 
 ## 研究基础与论文引用说明
 
-PaceGate 的路由策略、验证升级机制与评测体系建立在以下五篇公开发表或预印本论文之上。说明边界如下：
+PaceHelm 的路由策略、验证升级机制与评测体系建立在以下五篇公开发表或预印本论文之上。说明边界如下：
 
-- **成果归属**：各论文中的基准测试成绩与实证结论均归属于原作者及其特定实验设置，不代表 PaceGate 当前版本自身的实测性能宣称。
-- **代码对应关系**：下表逐一标明每篇论文在 PaceGate 中属于 **「代码直接实现」**、**「面向有状态 Agent 改造的架构模式」** 还是 **「演进路线图规划」**。
+- **成果归属**：各论文中的基准测试成绩与实证结论均归属于原作者及其特定实验设置，不代表 PaceHelm 当前版本自身的实测性能宣称。
+- **代码对应关系**：下表逐一标明每篇论文在 PaceHelm 中属于 **「代码直接实现」**、**「面向有状态 Agent 改造的架构模式」** 还是 **「演进路线图规划」**。
 
-| 参考论文 | 核心思想 | 在 PaceGate 中的落地状态 | 源码与路线图对应位置 |
+| 参考论文 | 核心思想 | 在 PaceHelm 中的落地状态 | 源码与路线图对应位置 |
 | --- | --- | --- | --- |
 | **RouteLLM** — Ong 等（ICLR 2025，[`arXiv:2406.18665`](https://arxiv.org/abs/2406.18665)） | 利用偏好数据学习弱/强模型路由，在成本与回答质量间取得平衡。 | **研究启发 + 路线图规划（`v0.4–v1.0`）** | 当前 `v0.1–v0.2` 通过规则双轴策略（[`policy-eval.ts`](packages/shared/policy-eval.ts)）与无状态多目标选路（[`route-scoring.ts`](packages/shared/route-scoring.ts)）完成分档，并由 [`telemetry.ts`](cloud/src/telemetry.ts) 持续积累签收/返工结果，为后续偏好训练边际收益路由提供基础。 |
-| **FrugalGPT** — Chen, Zaharia, & Zou（Stanford，[`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)） | 小模型回答后经评分门控，仅在质量不足时级联升级到大模型。 | **面向有状态 Agent 改造实现（`v0.1` 原地返工 + `v0.3` 有状态级联）** | 由于整轮重跑会破坏工具副作用与文件改动，PaceGate 将质量门控改造为隔离工作区内的 `L1`/`L2` 原地验证返工（[`verification-engine.ts`](packages/core/verification-engine.ts)）及继承原始基线的干净跨档接力（[`cascade-handoff.ts`](packages/core/cascade-handoff.ts)、[`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)）。 |
+| **FrugalGPT** — Chen, Zaharia, & Zou（Stanford，[`arXiv:2305.05176`](https://arxiv.org/abs/2305.05176)） | 小模型回答后经评分门控，仅在质量不足时级联升级到大模型。 | **面向有状态 Agent 改造实现（`v0.1` 原地返工 + `v0.3` 有状态级联）** | 由于整轮重跑会破坏工具副作用与文件改动，PaceHelm 将质量门控改造为隔离工作区内的 `L1`/`L2` 原地验证返工（[`verification-engine.ts`](packages/core/verification-engine.ts)）及继承原始基线的干净跨档接力（[`cascade-handoff.ts`](packages/core/cascade-handoff.ts)、[`lifecycle-engine.ts`](packages/core/lifecycle-engine.ts)）。 |
 | **LLMRouterBench** — Li 等（Findings of ACL 2026，[`ACL Anthology`](https://aclanthology.org/2026.findings-acl.1881/)） | 跨数据集比较路由准确率。 | 离线准确率、成本与帕累托指标 | [benchmarkRouting](packages/shared/routing-benchmark.ts) 按第 3.4 节计算准确率比值（随机基线取期望），并支持可选成本加权效用、`byDataset`/`byDifficulty` 分层统计与非支配帕累托前沿。 |
 | **[Adaptive LLM Routing under Budget Constraints](https://arxiv.org/abs/2508.21141)** — Panda et al. (2025) | 上下文多臂老虎机与在线预算分配。 | 研究方向 | 共享周期窗口是本项目的模拟扩展，尚未启用在线学习。 |
 | **OptimalThinkingBench** — Aggarwal 等（Meta FAIR & CMU，[`arXiv:2508.13141`](https://arxiv.org/abs/2508.13141)） | 联合衡量简单任务的过度思考（overthinking）与复杂任务的推理不足（underthinking），防止“省 token 却做错难题”。 | **已直接实现（离线评估器 + 在线遥测打标）** | [`packages/shared/thinking-eval.ts`](packages/shared/thinking-eval.ts) 直接实现了 `[0, B_max]` 闭式解析 $\text{AUC}_{\text{OAC}}$、可选 `thinkingTokens`、$\text{Score}_{\text{ut}}$ 与协调平均指标 $F_1^{\text{otb}}$（`evaluateOptimalThinking`），并在在线遥测中通过 `classifyThinkingBalance` 对全难度非基础设施质量失败标记 `underthinking` 且排除基础设施故障（`infraFailed`）。 |
 
-如果您的研究或工程系统使用了 PaceGate 或其中的评测指标，请同时引用 PaceGate 与对应的基础研究论文（参见 [引用方式](#引用方式)）。
+如果您的研究或工程系统使用了 PaceHelm 或其中的评测指标，请同时引用 PaceHelm 与对应的基础研究论文（参见 [引用方式](#引用方式)）。
 
 ---
 
@@ -287,14 +287,14 @@ PaceGate 的路由策略、验证升级机制与评测体系建立在以下五�
 
 ## 引用方式
 
-如果 PaceGate 对您的研究或工程项目有所帮助，欢迎使用以下 BibTeX 引用：
+如果 PaceHelm 对您的研究或工程项目有所帮助，欢迎使用以下 BibTeX 引用：
 
 ```bibtex
-@misc{pacegate2026,
-  title={PaceGate: Cache-Safe Session Lifecycle and Adaptive Compute Harness for Stateful AI Agents},
-  author={PaceGate Contributors},
+@misc{pacehelm2026,
+  title={PaceHelm: Cache-Safe Session Lifecycle and Adaptive Compute Harness for Stateful AI Agents},
+  author={PaceHelm Contributors},
   year={2026},
-  howpublished={\url{https://github.com/vincent-lxc/pacegate}}
+  howpublished={\url{https://github.com/vincent-lxc/pacehelm}}
 }
 ```
 

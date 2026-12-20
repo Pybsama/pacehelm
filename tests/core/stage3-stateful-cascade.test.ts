@@ -29,7 +29,7 @@ import {
 } from "../../packages/shared/index.ts";
 import { createTempDirTracker } from "./lifecycle-test-helpers.ts";
 
-const tempDirs = createTempDirTracker("pacegate-stage3-");
+const tempDirs = createTempDirTracker("pacehelm-stage3-");
 
 afterEach(() => {
   tempDirs.cleanup();

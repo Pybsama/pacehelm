@@ -138,7 +138,7 @@ describe("Stage 0 routing schemas and strict compatibility", () => {
     const legacyTelemetry = HarnessTelemetryEventSchema.safeParse({
       schemaVersion: 1,
       at: 1796709600000,
-      policyVersion: "pacegate-default-v1",
+      policyVersion: "pacehelm-default-v1",
       driverKind: "driver-a",
       model: "model-balanced",
       phase: "direct",
@@ -150,7 +150,7 @@ describe("Stage 0 routing schemas and strict compatibility", () => {
     const stage0Telemetry = HarnessTelemetryEventSchema.safeParse({
       schemaVersion: 1,
       at: 1796709600000,
-      policyVersion: "pacegate-default-v1",
+      policyVersion: "pacehelm-default-v1",
       driverKind: "driver-a",
       model: "model-balanced",
       phase: "direct",
@@ -167,7 +167,7 @@ describe("Stage 0 routing schemas and strict compatibility", () => {
       HarnessTelemetryEventSchema.safeParse({
         schemaVersion: 1,
         at: 1796709600000,
-        policyVersion: "pacegate-default-v1",
+        policyVersion: "pacehelm-default-v1",
         driverKind: "driver-a",
         model: "model-balanced",
         phase: "direct",

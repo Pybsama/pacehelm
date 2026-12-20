@@ -80,7 +80,7 @@ interface RateLimitRow extends Record<string, SqlStorageValue> {
   count: number;
 }
 
-const DO_ORIGIN = "https://pacegate-state-do";
+const DO_ORIGIN = "https://pacehelm-state-do";
 
 function doJson(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -196,7 +196,7 @@ function mergeTelemetryBucket(
 }
 
 /** SQLite-backed Durable Object for atomic telemetry aggregation and daily rate-limit enforcement. */
-export class PaceGateStateDO {
+export class PaceHelmStateDO {
   private readonly state: DurableObjectState;
   private schemaReady = false;
 
@@ -441,6 +441,8 @@ export class PaceGateStateDO {
   }
 }
 
+export { PaceHelmStateDO as PaceGateStateDO };
+
 /** Resolves the optional Durable Object state binding unless `HARNESS_STATE_BACKEND` forces KV fallback. */
 export function resolveStateDoNamespace(env: Env): DurableObjectNamespace | undefined {
   const vars = env as unknown as {
@@ -456,7 +458,7 @@ export function resolveStateDoNamespace(env: Env): DurableObjectNamespace | unde
   return ns;
 }
 
-/** Atomically checks and increments a caller's daily rate-limit counter inside `PaceGateStateDO`. */
+/** Atomically checks and increments a caller's daily rate-limit counter inside `PaceHelmStateDO`. */
 export async function consumeDailyRateLimitViaDo(
   stateDo: DurableObjectNamespace,
   day: string,
@@ -489,7 +491,7 @@ export async function recordHarnessTelemetry(
   options?: { stateDo?: DurableObjectNamespace; nowMs?: number },
 ): Promise<void> {
   console.log(
-    "[pacegate-telemetry]",
+    "[pacehelm-telemetry]",
     JSON.stringify({
       v: event.policyVersion,
       driver: event.driverKind,
@@ -521,10 +523,10 @@ export async function recordHarnessTelemetry(
         body: JSON.stringify({ bucketKey, event, recordedAtMs: serverNowMs }),
       });
       if (res.ok) return;
-      console.warn("[pacegate-telemetry] state DO write returned HTTP", res.status, "falling back to KV");
+      console.warn("[pacehelm-telemetry] state DO write returned HTTP", res.status, "falling back to KV");
     } catch (err) {
       console.warn(
-        "[pacegate-telemetry] state DO write failed, falling back to KV",
+        "[pacehelm-telemetry] state DO write failed, falling back to KV",
         err instanceof Error ? err.message : typeof err,
       );
     }

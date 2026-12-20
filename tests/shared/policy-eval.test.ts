@@ -706,7 +706,7 @@ describe("shared contracts and dual-axis policy evaluation", () => {
     expect(noDowngrade.modelOverride).toBeUndefined();
   });
 
-  it("blocks excluded intermediate tiers on downgrade without blocking upgrades (Harbor QA P1-1)", () => {
+  it("blocks excluded intermediate tiers on downgrade without blocking upgrades", () => {
     const threeTierCatalog = [
       { id: "gpt-5", provider: "openai", tier: "flagship" as const },
       { id: "gpt-4.1", provider: "openai", tier: "balanced" as const },
