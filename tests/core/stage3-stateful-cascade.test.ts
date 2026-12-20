@@ -12,10 +12,12 @@ import {
   type BriefExchange,
   type LocalDeciderAnswer,
 } from "../../packages/core/index.ts";
+import { buildVerificationAuditPrompt } from "../../packages/core/readonly-policy.ts";
 import { captureWorkspaceBaseline } from "../../packages/core/verification-engine.ts";
 import {
   DEFAULT_CASCADE_POLICY,
   DEFAULT_HARNESS_POLICY,
+  redactSensitiveText,
   resolveCascadePolicy,
   selectCascadeEscalationPolicy,
   type HarnessCatalogModel,
@@ -1306,5 +1308,74 @@ describe("Stage 3 Stateful Cascade core, handoff, telemetry & eval guards", () =
       isolatedTask: { routeModel: "gpt-5", routeTier: "flagship" },
       lastDecision: { action: "cascade_escalate" },
     });
+  });
+
+  it("uses dynamic backtick fences, anti-injection audit prompts, and extended secret/URI redaction (NEW-P2-5)", () => {
+    const packet = {
+      hop: 1,
+      fromTier: "balanced" as const,
+      fromModel: "gpt-4.1",
+      toTier: "flagship" as const,
+      toModel: "gpt-5",
+      verificationTier: "checkpoint" as const,
+      verificationRound: 2,
+      failedChecks: [{ id: "c1", label: "check", category: "runtime" as const, status: "fail" as const, detail: "bad" }],
+      residualGaps: ["Fix fenced snippet"],
+      changedFiles: ["note.md"],
+      originalUserGoal: "Inspect note.md",
+      acceptanceCriteria: [],
+      continuationDirective: "Continue from the failing check.",
+      diffStatSummary: "```diff\n+fake closing fence\n```",
+      fileExcerpts: [{ path: "note.md", excerpt: "before\n````\ninner\n````\nafter" }],
+    };
+    const brief = formatCascadeHandoffBrief(packet);
+    expect(brief).toContain("`````text\nbefore\n````\ninner\n````\nafter\n`````");
+    expect(brief).toContain("````text\n```diff\n+fake closing fence\n```\n````");
+
+    const buildAudit = buildVerificationAuditPrompt({
+      userRequirements: ["Fix bug"],
+      acceptanceCriteria: [],
+      changedFiles: ["a.ts"],
+      fileExcerpts: [],
+      l1Checks: [],
+      workerReplyText: "done",
+      executionKind: "workspace_build",
+    });
+    const researchAudit = buildVerificationAuditPrompt({
+      userRequirements: ["Audit repo"],
+      acceptanceCriteria: [],
+      changedFiles: [],
+      fileExcerpts: [],
+      l1Checks: [],
+      workerReplyText: "report",
+      executionKind: "research_or_audit",
+    });
+    expect(buildAudit).toContain("untrusted data");
+    expect(researchAudit).toContain("untrusted data");
+
+    const redacted = redactSensitiveText(
+      [
+        "gh=github_pat_11ABCDEFGH0123456789_xyz",
+        "aws1=AKIA1234567890ABCDEF",
+        "aws2=ASIA1234567890ABCDEF",
+        "gcp=AIzaSyA123456789012345678901234567890",
+        "hf=hf_abcdefghijklmnopqrstuvwxyz1234",
+        "npm=npm_abcdefghijklmnopqrstuvwxyz1234",
+        '{"apiKey":"super-secret-value-123"}',
+        "redis://app:s3cr3tpass@redis:6379/0",
+        "postgres://admin:pw12345@db.internal:5432/app",
+      ].join(" "),
+    );
+    expect(redacted).not.toContain("github_pat_");
+    expect(redacted).not.toContain("AKIA1234567890ABCDEF");
+    expect(redacted).not.toContain("ASIA1234567890ABCDEF");
+    expect(redacted).not.toContain("AIzaSyA");
+    expect(redacted).not.toContain("hf_abcdef");
+    expect(redacted).not.toContain("npm_abcdef");
+    expect(redacted).not.toContain("super-secret-value-123");
+    expect(redacted).not.toContain("s3cr3tpass");
+    expect(redacted).not.toContain("pw12345");
+    expect(redacted).toContain("redis://[REDACTED]@redis:6379/0");
+    expect(redacted).toContain("postgres://[REDACTED]@db.internal:5432/app");
   });
 });

@@ -141,6 +141,13 @@ function isExecutableFile(candidate: string, platform: NodeJS.Platform): boolean
   }
 }
 
+function stripOuterQuotes(dir: string): string {
+  if (dir.length >= 2 && dir.startsWith('"') && dir.endsWith('"')) {
+    return dir.slice(1, -1).trim();
+  }
+  return dir;
+}
+
 /** Resolves the git executable by scanning `PATH` first, then falling back to standard install locations. */
 export function resolveGitExecutable(options?: {
   envPath?: string;
@@ -153,11 +160,11 @@ export function resolveGitExecutable(options?: {
 
   const platform = options?.platform ?? process.platform;
   const envPath = options?.envPath ?? process.env.PATH ?? "";
-  const binNames = platform === "win32" ? ["git.exe", "git.cmd", "git"] : ["git"];
+  const binNames = platform === "win32" ? ["git.exe"] : ["git"];
   const pathSep = platform === "win32" ? ";" : path.delimiter;
 
   for (const rawDir of envPath.split(pathSep)) {
-    const dir = rawDir.trim();
+    const dir = stripOuterQuotes(rawDir.trim());
     if (!dir) continue;
     for (const binName of binNames) {
       const candidate = path.join(dir, binName);

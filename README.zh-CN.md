@@ -140,6 +140,12 @@ await myAgent.runTurn({
 
 如需将分类判定、热策略下发与每日遥测聚合部署到 Cloudflare Workers，可参考 [`cloud/wrangler.example.jsonc`](cloud/wrangler.example.jsonc) 并通过 [`createPaceGateCloudWorker`](cloud/src/worker.ts) 暴露 `/v1/harness/decide`、`/v1/harness/capabilities`、`/v1/harness/telemetry` 等端点。
 
+部署时请至少通过 `wrangler secret put` 配置一种鉴权密钥（默认 Fail-Closed 拒绝未授权请求）：
+- `HARNESS_HMAC_SECRET` — 供网关 HMAC-SHA256 签名调用使用（`x-pacegate-ts` / `x-pacegate-sig`）。
+- `PACEGATE_API_KEY`（或逗号分隔的 `PACEGATE_API_TOKENS`）— 供直连 `Authorization: Bearer <token>` 调用使用。
+
+宿主侧配置 `gatewayBaseUrl` 时**必须包含 `/v1` 后缀**（例如 `https://your-worker.example.com/v1`）。
+
 ---
 
 ## 工作原理
@@ -233,7 +239,7 @@ pacegate/
 │       ├── {api,i18n,registry,state,transport,index}.ts
 │       └── locales/{en,zh-Hans,zh-Hant}.json
 ├── cloud/                                  # 可选 Cloudflare Worker (@pacegate/cloud)
-│   ├── wrangler.example.jsonc              # 模板配置（Workers AI + KV 策略与遥测）
+│   ├── wrangler.example.jsonc              # 模板配置（Workers AI + PaceGateStateDO + KV 策略与遥测）
 │   └── src/                                # createPaceGateCloudWorker、判定器、策略与遥测
 ├── examples/minimal-agent/                 # 零云端依赖的独立演示脚本
 │   ├── demo.ts                             # 澄清 -> 隔离执行 -> L1 验收 -> OTB 评估完整演示

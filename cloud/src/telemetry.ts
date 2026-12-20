@@ -6,6 +6,8 @@ import {
 
 export const TELEMETRY_RETENTION_MS = 14 * 86_400_000;
 export const RATE_LIMIT_RETENTION_MS = 2 * 86_400_000;
+export const TELEMETRY_MAX_PAST_SKEW_MS = 7 * 86_400_000;
+export const TELEMETRY_MAX_FUTURE_SKEW_MS = 5 * 60_000;
 
 /** Clamps or falls back an epoch millisecond timestamp to the valid ECMAScript Date range. */
 export function normalizeEpochMs(raw: number, fallbackMs: number): number {
@@ -16,6 +18,16 @@ export function normalizeEpochMs(raw: number, fallbackMs: number): number {
     return Math.trunc(fallbackMs);
   }
   return Math.trunc(Date.now());
+}
+
+/** Constrains telemetry event timestamps to `[now - 7d, now + 5m]`, falling back to server `nowMs`. */
+export function clampTelemetryEventAt(rawAt: number, nowMs: number): number {
+  const serverNow = normalizeEpochMs(nowMs, Date.now());
+  if (!Number.isFinite(rawAt)) return serverNow;
+  const truncated = Math.trunc(rawAt);
+  const minAt = Math.max(0, serverNow - TELEMETRY_MAX_PAST_SKEW_MS);
+  const maxAt = Math.min(MAX_EPOCH_MS, serverNow + TELEMETRY_MAX_FUTURE_SKEW_MS);
+  return truncated < minAt || truncated > maxAt ? serverNow : truncated;
 }
 
 function parseOptionalEpochMs(raw: unknown, fallbackMs: number): number | null {
@@ -239,9 +251,13 @@ export class PaceGateStateDO {
     }
   }
 
-  private async handleTelemetryWrite(bucketKey: string, event: HarnessTelemetryEvent): Promise<Response> {
+  private async handleTelemetryWrite(
+    bucketKey: string,
+    event: HarnessTelemetryEvent,
+    recordedAtMs: number,
+  ): Promise<Response> {
     const d = computeTelemetryDeltas(event);
-    const updatedAt = normalizeEpochMs(event.at, Date.now());
+    const updatedAt = normalizeEpochMs(recordedAtMs, Date.now());
     const summary = this.state.storage.transactionSync(() => {
       this.state.storage.sql.exec(
         `INSERT INTO telemetry_buckets (
@@ -393,12 +409,14 @@ export class PaceGateStateDO {
         return doJson({ error: "invalid_json" }, 400);
       }
       if (!body || typeof body !== "object") return doJson({ error: "invalid_request" }, 400);
-      const record = body as { bucketKey?: unknown; event?: unknown };
+      const record = body as { bucketKey?: unknown; event?: unknown; recordedAtMs?: unknown };
       const bucketKey = typeof record.bucketKey === "string" ? record.bucketKey.trim() : "";
       if (!bucketKey || bucketKey.length > 512) return doJson({ error: "invalid_bucket_key" }, 400);
       const parsedEvent = HarnessTelemetryEventSchema.safeParse(record.event);
       if (!parsedEvent.success) return doJson({ error: "invalid_telemetry" }, 400);
-      return this.handleTelemetryWrite(bucketKey, parsedEvent.data);
+      const recordedAtMs = parseOptionalEpochMs(record.recordedAtMs, Date.now());
+      if (recordedAtMs === null) return doJson({ error: "invalid_recorded_at" }, 400);
+      return this.handleTelemetryWrite(bucketKey, parsedEvent.data, recordedAtMs);
     }
 
     if (request.method === "POST" && url.pathname === "/rate-limit/consume") {
@@ -489,8 +507,9 @@ export async function recordHarnessTelemetry(
     }),
   );
 
-  const safeAt = normalizeEpochMs(event.at, options?.nowMs ?? Date.now());
-  const day = new Date(safeAt).toISOString().slice(0, 10);
+  const serverNowMs = normalizeEpochMs(options?.nowMs ?? Date.now(), Date.now());
+  const bucketAt = clampTelemetryEventAt(event.at, serverNowMs);
+  const day = new Date(bucketAt).toISOString().slice(0, 10);
   const bucketKey = `harness:telemetry:${day}:${event.driverKind}:${event.model}:${event.effort ?? "default"}`;
 
   if (options?.stateDo) {
@@ -499,7 +518,7 @@ export async function recordHarnessTelemetry(
       const res = await stub.fetch(`${DO_ORIGIN}/telemetry`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ bucketKey, event }),
+        body: JSON.stringify({ bucketKey, event, recordedAtMs: serverNowMs }),
       });
       if (res.ok) return;
       console.warn("[pacegate-telemetry] state DO write returned HTTP", res.status, "falling back to KV");

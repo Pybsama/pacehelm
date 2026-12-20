@@ -755,4 +755,28 @@ describe("Adaptive Verification Engine (L1 deterministic + L2 independent audit)
     expect(unavailable.verdict).toBe("degraded");
     expect(unavailable.degradedReason).toBe("auditor_unavailable");
   });
+
+  it("handles circular and dangling symlinks safely and strips quotes / skips git.cmd on win32 (NEW-P2-5)", () => {
+    const wsDir = makeWorkspace();
+    symlinkSync(join(wsDir, "does-not-exist"), join(wsDir, "dangling.md"));
+    symlinkSync(join(wsDir, "loop-b.md"), join(wsDir, "loop-a.md"));
+    symlinkSync(join(wsDir, "loop-a.md"), join(wsDir, "loop-b.md"));
+    writeFileSync(join(wsDir, "safe.md"), "# ok\n");
+
+    const excerpts = readGroundedFileExcerpts(wsDir, ["dangling.md", "loop-a.md", "safe.md"]);
+    expect(excerpts.map((e) => e.path)).toEqual(["safe.md"]);
+
+    const cmdOnlyDir = makeWorkspace();
+    writeFileSync(join(cmdOnlyDir, "git.cmd"), "@echo off\n");
+    const exeDir = makeWorkspace();
+    const fakeExe = join(exeDir, "git.exe");
+    writeFileSync(fakeExe, "MZ");
+    expect(
+      resolveGitExecutable({
+        envPath: `"${cmdOnlyDir}";"${exeDir}"`,
+        platform: "win32",
+        bypassCache: true,
+      }),
+    ).toBe(fakeExe);
+  });
 });

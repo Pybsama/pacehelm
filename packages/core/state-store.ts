@@ -23,9 +23,14 @@ interface PersistedLifecycleFile {
 const MAX_THREADS_STORED = 300;
 const STALE_WORKER_MS = 24 * 60 * 60_000;
 const DEFAULT_FLUSH_DEBOUNCE_MS = 25;
+const DEFAULT_MAX_FLUSH_RETRIES = 3;
+const DEFAULT_FLUSH_RETRY_BASE_MS = 100;
 
-function isProtectedThread(snap: ThreadLifecycleSnapshot): boolean {
-  if (snap.phase === "clarifying") return true;
+function isProtectedThread(snap: ThreadLifecycleSnapshot, nowMs = Date.now()): boolean {
+  if (snap.phase === "clarifying") {
+    const recent = threadRecencyMs(snap);
+    return recent > 0 && nowMs - recent <= STALE_WORKER_MS;
+  }
   const status = snap.isolatedTask?.status;
   return status !== undefined && status !== "completed" && status !== "abandoned";
 }
@@ -64,22 +69,42 @@ function atomicWriteJsonSync(filePath: string, payload: string, seq: number): vo
   }
 }
 
+export interface SessionLifecycleStoreOptions {
+  flushDebounceMs?: number;
+  maxFlushRetries?: number;
+  flushRetryBaseMs?: number;
+  onFlushError?: (err: unknown) => void;
+  now?: () => number;
+}
+
 /** Persistent per-thread lifecycle state, toggles, and implicit health metrics. */
 export class SessionLifecycleStore {
   private readonly filePath: string;
   private readonly flushDebounceMs: number;
+  private readonly maxFlushRetries: number;
+  private readonly flushRetryBaseMs: number;
+  private readonly onFlushError?: (err: unknown) => void;
+  private readonly now: () => number;
   private data: PersistedLifecycleFile;
   private stateVersion = 0;
   private persistedVersion = 0;
   private dirReady = false;
   private writeSeq = 0;
+  private consecutiveFlushFailures = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing: Promise<void> | null = null;
 
-  constructor(dataDir: string, options?: { flushDebounceMs?: number }) {
+  constructor(dataDir: string, options?: SessionLifecycleStoreOptions) {
     this.filePath = join(dataDir, "session-lifecycle", "state.json");
     const rawDebounce = options?.flushDebounceMs ?? DEFAULT_FLUSH_DEBOUNCE_MS;
     this.flushDebounceMs = Number.isFinite(rawDebounce) && rawDebounce >= 0 ? Math.floor(rawDebounce) : DEFAULT_FLUSH_DEBOUNCE_MS;
+    const rawRetries = options?.maxFlushRetries ?? DEFAULT_MAX_FLUSH_RETRIES;
+    this.maxFlushRetries = Number.isFinite(rawRetries) && rawRetries >= 0 ? Math.floor(rawRetries) : DEFAULT_MAX_FLUSH_RETRIES;
+    const rawBase = options?.flushRetryBaseMs ?? DEFAULT_FLUSH_RETRY_BASE_MS;
+    this.flushRetryBaseMs = Number.isFinite(rawBase) && rawBase >= 0 ? Math.floor(rawBase) : DEFAULT_FLUSH_RETRY_BASE_MS;
+    this.onFlushError = options?.onFlushError;
+    this.now = options?.now ?? Date.now;
     this.data = this.load();
   }
 
@@ -114,8 +139,9 @@ export class SessionLifecycleStore {
     const entries = Object.entries(this.data.threads);
     if (entries.length <= MAX_THREADS_STORED) return;
     const excess = entries.length - MAX_THREADS_STORED;
+    const nowMs = this.now();
     const evictable = entries
-      .filter(([, snap]) => !isProtectedThread(snap))
+      .filter(([, snap]) => !isProtectedThread(snap, nowMs))
       .sort((a, b) => threadRecencyMs(a[1]) - threadRecencyMs(b[1]));
     for (const [key] of evictable.slice(0, excess)) {
       delete this.data.threads[key];
@@ -151,9 +177,35 @@ export class SessionLifecycleStore {
         this.persistedVersion = targetVersion;
       }
       return true;
-    } catch {
+    } catch (err) {
       await unlink(tmp).catch(() => {});
+      try {
+        this.onFlushError?.(err);
+      } catch {
+        // Ignore callback errors so flush failure tracking and retry backoff stay intact.
+      }
       return false;
+    }
+  }
+
+  private scheduleRetryFlush(): void {
+    if (this.retryTimer || this.flushTimer || this.flushing) return;
+    const delayMs = this.flushRetryBaseMs * 2 ** (this.consecutiveFlushFailures - 1);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.drainFlush();
+    }, delayMs);
+    this.retryTimer.unref?.();
+  }
+
+  private clearPendingTimers(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
   }
 
@@ -167,19 +219,26 @@ export class SessionLifecycleStore {
         const payload = JSON.stringify(this.data, null, 2);
         lastOk = await this.writeSnapshotAsync(payload, targetVersion);
         if (!lastOk) break;
+        this.consecutiveFlushFailures = 0;
       }
     })();
     this.flushing = run.finally(() => {
       this.flushing = null;
-      if (lastOk && this.persistedVersion < this.stateVersion && !this.flushTimer) {
-        this.scheduleFlush();
+      if (this.persistedVersion >= this.stateVersion) return;
+      if (lastOk) {
+        if (!this.flushTimer) this.scheduleFlush();
+        return;
+      }
+      this.consecutiveFlushFailures += 1;
+      if (this.consecutiveFlushFailures <= this.maxFlushRetries) {
+        this.scheduleRetryFlush();
       }
     });
     return this.flushing;
   }
 
   private scheduleFlush(): void {
-    if (this.flushTimer || this.flushing) return;
+    if (this.flushTimer || this.retryTimer || this.flushing) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       void this.drainFlush();
@@ -190,15 +249,13 @@ export class SessionLifecycleStore {
   private persist(): void {
     this.evictOverflowThreads();
     this.stateVersion += 1;
+    this.consecutiveFlushFailures = 0;
     this.scheduleFlush();
   }
 
   /** Flushes all buffered mutations asynchronously to disk without blocking the event loop. */
   async flush(): Promise<void> {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
+    this.clearPendingTimers();
     if (this.flushing) {
       await this.flushing;
     }
@@ -209,10 +266,7 @@ export class SessionLifecycleStore {
 
   /** Synchronously flushes dirty state during graceful shutdown so buffered mutations are never lost. */
   flushSync(): void {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
+    this.clearPendingTimers();
     if (this.persistedVersion >= this.stateVersion) return;
     const targetVersion = this.stateVersion;
     this.evictOverflowThreads();
@@ -333,7 +387,7 @@ export class SessionLifecycleStore {
     return out;
   }
 
-  listStaleWorkers(now = Date.now(), maxAgeMs = STALE_WORKER_MS): Array<{ mainThreadId: string; workerThreadId: string }> {
+  listStaleWorkers(now = this.now(), maxAgeMs = STALE_WORKER_MS): Array<{ mainThreadId: string; workerThreadId: string }> {
     const stale: Array<{ mainThreadId: string; workerThreadId: string }> = [];
     for (const snap of Object.values(this.data.threads)) {
       const card = snap.isolatedTask;

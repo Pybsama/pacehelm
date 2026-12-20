@@ -914,6 +914,11 @@ export class SessionLifecycleEngine {
     this.emitState(threadId);
   }
 
+  private clearWorkerBaselineState(workerThreadId: string): void {
+    this.preRunBaselines.delete(workerThreadId);
+    this.pendingBaselineCaptures.delete(workerThreadId);
+  }
+
   private rollbackFailedSpawn(
     threadId: string,
     registeredWorkerId: string | null,
@@ -921,8 +926,7 @@ export class SessionLifecycleEngine {
     prevClarifyingRounds: number,
   ): void {
     if (!registeredWorkerId) return;
-    this.preRunBaselines.delete(registeredWorkerId);
-    this.pendingBaselineCaptures.delete(registeredWorkerId);
+    this.clearWorkerBaselineState(registeredWorkerId);
     const cur = this.deps.store.getThread(threadId);
     if (cur.isolatedTask?.workerThreadId === registeredWorkerId && cur.phase === "executing_isolated") {
       this.deps.store.patchThread(threadId, {
@@ -1189,8 +1193,7 @@ export class SessionLifecycleEngine {
       phase: report ? "verifying" : "executing_isolated",
       now,
     });
-    this.preRunBaselines.delete(workerThreadId);
-    this.pendingBaselineCaptures.delete(workerThreadId);
+    this.clearWorkerBaselineState(workerThreadId);
     this.deps.deleteWorkerTask(botId, workerThreadId);
     return nextSnap;
   }
@@ -1426,8 +1429,7 @@ export class SessionLifecycleEngine {
   private cleanupSupersededWorker(botId: string, workerThreadId: string | null | undefined): void {
     const cleanId = workerThreadId?.trim();
     if (!cleanId) return;
-    this.preRunBaselines.delete(cleanId);
-    this.pendingBaselineCaptures.delete(cleanId);
+    this.clearWorkerBaselineState(cleanId);
     this.deps.deleteWorkerTask(botId, cleanId);
   }
 
@@ -1624,8 +1626,7 @@ export class SessionLifecycleEngine {
       const cleanId = raw?.trim();
       if (!cleanId || excluded.has(cleanId) || cleaned.has(cleanId)) continue;
       cleaned.add(cleanId);
-      this.preRunBaselines.delete(cleanId);
-      this.pendingBaselineCaptures.delete(cleanId);
+      this.clearWorkerBaselineState(cleanId);
       void this.deps.interruptWorker(botId, cleanId).catch(() => {});
       this.deps.deleteWorkerTask(botId, cleanId);
     }
@@ -3086,7 +3087,7 @@ export class SessionLifecycleEngine {
     if (!card) return snap;
 
     const now = this.now();
-    this.preRunBaselines.delete(card.workerThreadId);
+    this.clearWorkerBaselineState(card.workerThreadId);
     this.deps.deleteWorkerTask(botId, card.workerThreadId);
 
     const acceptedCard: IsolatedTaskCardState = {
@@ -3204,7 +3205,7 @@ export class SessionLifecycleEngine {
     const card = snap.isolatedTask;
     this.bumpVerifyGen(threadId);
     if (card?.workerThreadId) {
-      this.preRunBaselines.delete(card.workerThreadId);
+      this.clearWorkerBaselineState(card.workerThreadId);
     }
     if (card?.workerThreadId && botId && isNonTerminalIsolatedStatus(card.status)) {
       void this.deps.interruptWorker(botId, card.workerThreadId).catch(() => {});
@@ -3245,7 +3246,7 @@ export class SessionLifecycleEngine {
     if (card?.workerThreadId && isNonTerminalIsolatedStatus(card.status)) {
       const now = this.now();
       this.bumpVerifyGen(mainThreadId);
-      this.preRunBaselines.delete(card.workerThreadId);
+      this.clearWorkerBaselineState(card.workerThreadId);
       void this.deps.interruptWorker(botId, card.workerThreadId).catch(() => {});
       this.deps.deleteWorkerTask(botId, card.workerThreadId);
       const trigger = card.triggerText?.trim();
@@ -3283,7 +3284,7 @@ export class SessionLifecycleEngine {
   sweepStaleWorkers(botResolver: (mainThreadId: string) => string | undefined): void {
     for (const { mainThreadId, workerThreadId } of this.deps.store.listStaleWorkers(this.now())) {
       this.bumpVerifyGen(mainThreadId);
-      this.preRunBaselines.delete(workerThreadId);
+      this.clearWorkerBaselineState(workerThreadId);
       const botId = botResolver(mainThreadId);
       if (botId) {
         void this.deps.interruptWorker(botId, workerThreadId).catch(() => {});

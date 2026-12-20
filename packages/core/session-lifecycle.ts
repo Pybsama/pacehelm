@@ -176,11 +176,13 @@ const ThreadActionBodySchema = z.strictObject({
 
 export const SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH = "/api/ext/session-lifecycle/retry-with-model" as const;
 export const SESSION_LIFECYCLE_LOCAL_USAGE_PATH = "/api/ext/session-lifecycle/local-usage" as const;
+export const FEATURE_EVAL_ASSIGNMENTS_PATH = "/api/ext/feature-eval/assignments" as const;
 
 /** Read-only PaceGate lifecycle extension route paths exposed for proxy allowlists. */
 export const PACEGATE_LIFECYCLE_READ_EXT_ROUTES: readonly string[] = [
   "/api/ext/session-lifecycle/state",
   SESSION_LIFECYCLE_LOCAL_USAGE_PATH,
+  FEATURE_EVAL_ASSIGNMENTS_PATH,
 ] as const;
 
 /** Canonical stateless PaceGate lifecycle & evaluation extension route paths. */
@@ -195,6 +197,7 @@ export const PACEGATE_LIFECYCLE_EXT_ROUTES: readonly string[] = [
   "/api/ext/session-lifecycle/undo-fresh",
   SESSION_LIFECYCLE_RETRY_WITH_MODEL_PATH,
   SESSION_LIFECYCLE_LOCAL_USAGE_PATH,
+  FEATURE_EVAL_ASSIGNMENTS_PATH,
   "/api/ext/feature-eval/feedback",
 ] as const;
 
@@ -916,11 +919,11 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
         if (path === SESSION_LIFECYCLE_LOCAL_USAGE_PATH) {
           return handleLocalUsageRoute(deps, { res, url, auth, json });
         }
-        if (path === "/api/ext/feature-eval/assignments") {
+        if (path === FEATURE_EVAL_ASSIGNMENTS_PATH) {
           if (auth === null || auth === undefined) {
             return json(res, 403, { error: "Forbidden." });
           }
-          const force = url.searchParams.get("refresh") === "1";
+          const force = url.searchParams.get("refresh") === "1" && deps.isOwnerOrAdmin(auth);
           return json(res, 200, { assignments: await evalClient.getAssignments(force) });
         }
         return false;

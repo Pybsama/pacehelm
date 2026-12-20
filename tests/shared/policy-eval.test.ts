@@ -663,4 +663,87 @@ describe("shared contracts and dual-axis policy evaluation", () => {
     expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "us.anthropic.claude-sonnet-4-5")?.id).toBe("claude-sonnet-4-5");
     expect(findPolicyProfile(DEFAULT_HARNESS_POLICY, "codex/gpt-5")?.id).toBe("gpt-5");
   });
+
+  it("handles incomplete difficultyProbs, mixed-provider catalogs, and excludeFromAutoDowngrade fail-closed (NEW-P2-3)", () => {
+    // Missing predicted tier key ("deep_reasoning") falls back to single-step difficultyP rather than zeroing it.
+    expect(
+      resolveEffectiveDifficulty("deep_reasoning", 0.9, 0.65, { trivial: 0.05, standard: 0.05 }),
+    ).toBe("deep_reasoning");
+
+    // Mixed catalog where current model has provider and candidate omits provider still matches via vendor.
+    const mixedCatalog = [
+      { id: "gpt-5", provider: "openai", tier: "flagship" as const },
+      { id: "gpt-4.1-mini", tier: "fast" as const },
+    ];
+    const upgradedOrDowngraded = evalPolicy({
+      currentModel: "gpt-5",
+      scope: "isolated_worker",
+      difficulty: "trivial",
+      difficultyP: 0.95,
+      catalogModels: mixedCatalog,
+    });
+    expect(upgradedOrDowngraded.modelOverride?.model).toBe("gpt-4.1-mini");
+
+    // When every lower-tier candidate is marked excludeFromAutoDowngrade, return undefined (no downgrade).
+    const protectedPolicy: HarnessPolicyBundle = {
+      ...DEFAULT_HARNESS_POLICY,
+      models: [
+        { id: "gpt-5", provider: "openai", tier: "flagship" },
+        { id: "gpt-4.1-mini", provider: "openai", tier: "fast", excludeFromAutoDowngrade: true },
+      ],
+    };
+    const noDowngrade = evalPolicy({
+      policy: protectedPolicy,
+      currentModel: "gpt-5",
+      scope: "isolated_worker",
+      difficulty: "trivial",
+      difficultyP: 0.95,
+      catalogModels: [
+        { id: "gpt-5", provider: "openai", tier: "flagship" },
+        { id: "gpt-4.1-mini", provider: "openai", tier: "fast" },
+      ],
+    });
+    expect(noDowngrade.modelOverride).toBeUndefined();
+  });
+
+  it("blocks excluded intermediate tiers on downgrade without blocking upgrades (Harbor QA P1-1)", () => {
+    const threeTierCatalog = [
+      { id: "gpt-5", provider: "openai", tier: "flagship" as const },
+      { id: "gpt-4.1", provider: "openai", tier: "balanced" as const },
+      { id: "gpt-4.1-mini", provider: "openai", tier: "fast" as const },
+    ];
+    const twoTierCatalog = threeTierCatalog.slice(0, 2);
+    const makePolicy = (excludedIds: readonly string[]): HarnessPolicyBundle => ({
+      ...DEFAULT_HARNESS_POLICY,
+      models: threeTierCatalog.map((m) => ({
+        ...m,
+        ...(excludedIds.includes(m.id) ? { excludeFromAutoDowngrade: true } : {}),
+      })),
+    });
+    const run = (
+      excludedIds: readonly string[],
+      currentModel: string,
+      difficulty: "trivial" | "deep_reasoning",
+      catalogModels: typeof threeTierCatalog,
+    ) =>
+      evalPolicy({
+        policy: makePolicy(excludedIds),
+        currentModel,
+        scope: "isolated_worker",
+        difficulty,
+        difficultyP: 0.95,
+        catalogModels,
+      }).modelOverride?.model;
+
+    // (a) 3-tier with both balanced & fast excluded blocks downgrade from flagship
+    expect(run(["gpt-4.1", "gpt-4.1-mini"], "gpt-5", "trivial", threeTierCatalog)).toBeUndefined();
+    // (b) 2-tier without fast and balanced excluded blocks downgrade from flagship
+    expect(run(["gpt-4.1"], "gpt-5", "trivial", twoTierCatalog)).toBeUndefined();
+    // (c) currentModel absent from catalogModels with all lower tiers excluded stays put
+    expect(run(["gpt-4.1", "gpt-4.1-mini"], "gpt-5", "trivial", threeTierCatalog.slice(1))).toBeUndefined();
+    // (d) legal upgrade fast -> flagship is not blocked even when flagship has excludeFromAutoDowngrade
+    expect(run(["gpt-5"], "gpt-4.1-mini", "deep_reasoning", threeTierCatalog)).toBe("gpt-5");
+    // (d2) when only fast is excluded, flagship downgrades to unexcluded balanced
+    expect(run(["gpt-4.1-mini"], "gpt-5", "trivial", threeTierCatalog)).toBe("gpt-4.1");
+  });
 });

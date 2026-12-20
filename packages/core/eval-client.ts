@@ -306,6 +306,8 @@ export interface EvalClientDeps {
 
 export class FeatureEvalClient {
   private cache: { key: string; assignments: FeatureEvalAssignment[]; fetchedAt: number } | null = null;
+  private readonly inFlightAssignments = new Map<string, Promise<FeatureEvalAssignment[]>>();
+  private cacheGeneration = 0;
   private readonly deps: EvalClientDeps;
 
   constructor(deps: EvalClientDeps) {
@@ -322,6 +324,33 @@ export class FeatureEvalClient {
 
   clearCache(): void {
     this.cache = null;
+    this.cacheGeneration += 1;
+    this.inFlightAssignments.clear();
+  }
+
+  private async fetchAssignments(
+    base: string,
+    token: string,
+    key: string,
+    generation: number,
+  ): Promise<FeatureEvalAssignment[]> {
+    try {
+      const res = await this.fetchFn()(`${base}/v1/features/eval-assignments`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!res.ok) {
+        return this.cache?.key === key ? this.cache.assignments : [];
+      }
+      const data = (await res.json()) as { assignments?: unknown };
+      const list = Array.isArray(data.assignments) ? (data.assignments as FeatureEvalAssignment[]) : [];
+      if (this.cacheGeneration === generation) {
+        this.cache = { key, assignments: list, fetchedAt: this.now() };
+      }
+      return list;
+    } catch {
+      return this.cache?.key === key ? this.cache.assignments : [];
+    }
   }
 
   async getAssignments(forceRefresh = false): Promise<FeatureEvalAssignment[]> {
@@ -334,21 +363,20 @@ export class FeatureEvalClient {
     if (!forceRefresh && this.cache?.key === key && now - this.cache.fetchedAt < ASSIGNMENTS_CACHE_TTL_MS) {
       return this.cache.assignments;
     }
-    try {
-      const res = await this.fetchFn()(`${base}/v1/features/eval-assignments`, {
-        headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(4_000),
-      });
-      if (!res.ok) {
-        return this.cache?.key === key ? this.cache.assignments : [];
-      }
-      const data = (await res.json()) as { assignments?: unknown };
-      const list = Array.isArray(data.assignments) ? (data.assignments as FeatureEvalAssignment[]) : [];
-      this.cache = { key, assignments: list, fetchedAt: now };
-      return list;
-    } catch {
-      return this.cache?.key === key ? this.cache.assignments : [];
+    if (forceRefresh) {
+      this.cacheGeneration += 1;
+    } else {
+      const existing = this.inFlightAssignments.get(key);
+      if (existing) return existing;
     }
+    const generation = this.cacheGeneration;
+    const flight = this.fetchAssignments(base, token, key, generation).finally(() => {
+      if (this.inFlightAssignments.get(key) === flight) {
+        this.inFlightAssignments.delete(key);
+      }
+    });
+    this.inFlightAssignments.set(key, flight);
+    return flight;
   }
 
   async submitFeedback(rawPayload: unknown): Promise<{ ok: true; id: string; createdAt: number } | { ok: false; status: number; error: string }> {

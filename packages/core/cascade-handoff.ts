@@ -240,11 +240,26 @@ function appendBulletSection(
   }
 }
 
+function computeCodeFence(content: string): string {
+  let maxRun = 0;
+  let currentRun = 0;
+  for (const ch of content) {
+    if (ch === "`") {
+      currentRun += 1;
+      if (currentRun > maxRun) maxRun = currentRun;
+    } else {
+      currentRun = 0;
+    }
+  }
+  return "`".repeat(Math.max(3, maxRun + 1));
+}
+
 function appendExcerptSection(lines: string[], excerpts: readonly CascadeHandoffFileExcerpt[]): void {
   if (excerpts.length === 0) return;
   lines.push("", "### Grounded File Excerpts");
   for (const item of excerpts) {
-    lines.push(`#### ${item.path}`, "```text", item.excerpt, "```");
+    const fence = computeCodeFence(item.excerpt);
+    lines.push(`#### ${item.path}`, `${fence}text`, item.excerpt, fence);
   }
 }
 
@@ -284,7 +299,8 @@ function renderHandoffText(params: {
     lines.push("", "### Original Task Goal", goal);
   }
   if (diffStatSummary) {
-    lines.push("", "### Git Diff Summary", "```text", diffStatSummary, "```");
+    const fence = computeCodeFence(diffStatSummary);
+    lines.push("", "### Git Diff Summary", `${fence}text`, diffStatSummary, fence);
   }
   appendExcerptSection(lines, excerpts);
 

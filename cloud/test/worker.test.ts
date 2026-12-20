@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_HARNESS_POLICY } from "../../packages/shared/default-policy.ts";
 import { createPaceGateCloudWorker, PaceGateStateDO } from "../src/index.ts";
-import { signPaceGateGatewayHeaders } from "../src/worker.ts";
+import { resetTelemetryRateLimitsForTests, signPaceGateGatewayHeaders } from "../src/worker.ts";
 import { MAX_EPOCH_MS } from "../../packages/shared/policy-schema.ts";
 import { RATE_LIMIT_RETENTION_MS, TELEMETRY_RETENTION_MS } from "../src/telemetry.ts";
+import {
+  HarnessCapabilitiesResponseSchema,
+  HarnessDecideResponseSchema,
+} from "../../packages/shared/wire.ts";
 import { resetDeciderRateLimitsForTests } from "../src/decider.ts";
 import { resetPolicyCacheForTests } from "../src/policy.ts";
 import { POLICIES_NONE, mockKvStore, mockStateDoNamespace } from "./helpers.ts";
@@ -34,33 +38,51 @@ function withAuthEnv(env: Record<string, unknown>): Env {
   return { HARNESS_HMAC_SECRET: TEST_HMAC_SECRET, ...env } as unknown as Env;
 }
 
+async function postSignedDecide(
+  worker: ReturnType<typeof createPaceGateCloudWorker>,
+  env: Env,
+  opts: {
+    userId?: string;
+    plan?: "free" | "pro" | "pro_plus";
+    phase?: "direct" | "clarifying";
+    currentMessage?: string;
+    runtime?: Record<string, unknown>;
+  },
+) {
+  return worker.fetch(
+    new Request("https://internal/v1/harness/decide", {
+      method: "POST",
+      headers: await signedHeaders("POST", "/v1/harness/decide", opts.userId ?? "usr_dyn", opts.plan ?? "pro", {
+        "content-type": "application/json",
+      }),
+      body: JSON.stringify({
+        seam: "sessionLifecycle",
+        phase: opts.phase ?? "direct",
+        state: { currentMessage: opts.currentMessage ?? "Analyze concurrency bottleneck" },
+        questions: {
+          intentClarity: { type: "choice", instructions: "classify", criteria: { clear_small: "s", clear_actionable: "a" } },
+          topicShift: { type: "noul", instructions: "shift" },
+          ...(opts.runtime
+            ? {
+                needsIsolatedExec: { type: "noul", instructions: "iso" },
+                taskDifficulty: { type: "choice", instructions: "diff", criteria: { standard: "st", deep_reasoning: "d" } },
+              }
+            : {}),
+        },
+        ...(opts.runtime ? { runtime: opts.runtime } : {}),
+      }),
+    }),
+    env,
+  );
+}
+
 async function postDecide(
   worker: ReturnType<typeof createPaceGateCloudWorker>,
   env: Env,
   runtime: Record<string, unknown>,
   phase: "direct" | "clarifying" = "direct",
 ) {
-  const res = await worker.fetch(
-    new Request("https://internal/v1/harness/decide", {
-      method: "POST",
-      headers: await signedHeaders("POST", "/v1/harness/decide", "usr_dyn", "pro", {
-        "content-type": "application/json",
-      }),
-      body: JSON.stringify({
-        seam: "sessionLifecycle",
-        phase,
-        state: { currentMessage: "Analyze concurrency bottleneck" },
-        questions: {
-          intentClarity: { type: "choice", instructions: "classify", criteria: { clear_small: "s", clear_actionable: "a" } },
-          topicShift: { type: "noul", instructions: "shift" },
-          needsIsolatedExec: { type: "noul", instructions: "iso" },
-          taskDifficulty: { type: "choice", instructions: "diff", criteria: { standard: "st", deep_reasoning: "d" } },
-        },
-        runtime,
-      }),
-    }),
-    env,
-  );
+  const res = await postSignedDecide(worker, env, { runtime, phase });
   expect(res.status).toBe(200);
   return (await res.json()) as {
     policyVersion: string;
@@ -72,9 +94,24 @@ async function postDecide(
   };
 }
 
+function buildTelemetryEvent(at: number, overrides?: Record<string, unknown>) {
+  return {
+    schemaVersion: 1,
+    at,
+    policyVersion: "pacegate-default-v1",
+    driverKind: "codex",
+    model: "gpt-4.1",
+    phase: "direct",
+    action: "passthrough",
+    outcome: "completed",
+    ...overrides,
+  };
+}
+
 describe("pacegate-cloud Worker", () => {
   afterEach(() => {
     resetDeciderRateLimitsForTests();
+    resetTelemetryRateLimitsForTests();
     resetPolicyCacheForTests();
   });
 
@@ -110,16 +147,7 @@ describe("pacegate-cloud Worker", () => {
       env,
     );
     expect(caps.status).toBe(200);
-    const cJson = (await caps.json()) as {
-      available: boolean;
-      features: {
-        taskDifficultySignal: boolean;
-        hotPolicyKv: boolean;
-        durableStateDo?: boolean;
-        verificationTier?: boolean;
-        statefulCascade?: boolean;
-      };
-    };
+    const cJson = HarnessCapabilitiesResponseSchema.parse(await caps.json());
     expect(cJson.available).toBe(true);
     expect(cJson.features.taskDifficultySignal).toBe(true);
     expect(cJson.features.hotPolicyKv).toBe(true);
@@ -207,17 +235,11 @@ describe("pacegate-cloud Worker", () => {
       env,
     );
     expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      provider: string;
-      model: string;
-      policyVersion: string;
-      answers: { verificationTier?: { choice?: string } };
-      recommendedPolicy?: { effortOverride?: string; autoRoute?: { difficulty: string } };
-    };
+    const body = HarnessDecideResponseSchema.parse(await res.json());
     expect(body.provider).toBe("workersai");
     expect(body.model).toBe("@cf/meta/llama-3.1-8b-instruct-fast");
     expect(body.policyVersion).toBe("2026.12.10-hotkv");
-    expect(body.answers.verificationTier?.choice).toBe("full_signoff");
+    expect((body.answers.verificationTier as { choice?: string } | undefined)?.choice).toBe("full_signoff");
     expect(body.recommendedPolicy?.effortOverride).toBe("high");
     expect(body.recommendedPolicy?.autoRoute?.difficulty).toBe("deep_reasoning");
 
@@ -924,7 +946,7 @@ describe("pacegate-cloud Worker", () => {
       }),
       env,
     );
-    expect(((await caps.json()) as { features: { durableStateDo: boolean } }).features.durableStateDo).toBe(true);
+    expect(HarnessCapabilitiesResponseSchema.parse(await caps.json()).features.durableStateDo).toBe(true);
 
     const telHeaders = await signedHeaders("POST", "/v1/harness/telemetry", "usr_do", "free", {
       "content-type": "application/json",
@@ -1011,6 +1033,7 @@ describe("pacegate-cloud Worker", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           bucketKey,
+          recordedAtMs: at,
           event: {
             schemaVersion: 1,
             at,
@@ -1230,5 +1253,71 @@ describe("pacegate-cloud Worker", () => {
     currentNow = FIXED_NOW_MS + 123_000;
     expect((await callCaps("/v1/harness/capabilities")).policyVersion).toBe("2026.12.20-cap-v3");
     expect(kv.getCalls).toHaveLength(3);
+  });
+
+  it("clamps far-future telemetry timestamps, uses server recordedAtMs for DO expiry, and rate-limits /telemetry independently (NEW-P1-2)", async () => {
+    const stateDo = mockStateDoNamespace();
+    const kv = mockKvStore(POLICIES_NONE);
+    const worker = createPaceGateCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
+      AI: { run: vi.fn(async () => ({ answers: { intentClarity: { choice: "clear_small" }, topicShift: { noul: 0.1 } } })) },
+      HARNESS_POLICY_KV: kv,
+      HARNESS_STATE_DO: stateDo.namespace,
+    });
+
+    const telHeaders = await signedHeaders("POST", "/v1/harness/telemetry", "usr_tel_rl", "free", {
+      "content-type": "application/json",
+    });
+    const postTelemetry = (at: number) =>
+      worker.fetch(
+        new Request("https://internal/v1/harness/telemetry", {
+          method: "POST",
+          headers: telHeaders,
+          body: JSON.stringify(buildTelemetryEvent(at)),
+        }),
+        env,
+      );
+    const farFutureAt = FIXED_NOW_MS + 365 * 10 * 86_400_000;
+    const futureRes = await postTelemetry(farFutureAt);
+    expect(futureRes.status).toBe(202);
+    const serverDay = new Date(FIXED_NOW_MS).toISOString().slice(0, 10);
+    const farFutureDay = new Date(farFutureAt).toISOString().slice(0, 10);
+    expect(
+      await stateDo.getTelemetryBucket(serverDay, `harness:telemetry:${serverDay}:codex:gpt-4.1:default`),
+    ).toMatchObject({ total: 1, completed: 1 });
+    expect(
+      await stateDo.getTelemetryBucket(farFutureDay, `harness:telemetry:${farFutureDay}:codex:gpt-4.1:default`),
+    ).toBeNull();
+
+    // Direct DO write rejects invalid recordedAtMs
+    const telStub = stateDo.namespace.get(stateDo.namespace.idFromName("telemetry:bad-rec"));
+    const badRecRes = await telStub.fetch("https://pacegate-state-do/telemetry", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        bucketKey: "bad-rec",
+        recordedAtMs: MAX_EPOCH_MS + 1,
+        event: buildTelemetryEvent(FIXED_NOW_MS),
+      }),
+    });
+    expect(badRecRes.status).toBe(400);
+
+    // Exhaust free telemetry limit (60/min): 1 already sent -> 59 allowed, 61st returns 429
+    let limitedRes: Response | null = null;
+    for (let i = 0; i < 60; i += 1) {
+      const r = await postTelemetry(FIXED_NOW_MS);
+      if (r.status === 429) limitedRes = r;
+    }
+    expect(limitedRes).not.toBeNull();
+    expect(limitedRes?.headers.get("retry-after")).toBeTruthy();
+    expect(await limitedRes?.json()).toMatchObject({ error: "telemetry_rate_limited" });
+
+    // /v1/harness/decide quota remains unaffected for the same caller
+    const decideRes = await postSignedDecide(worker, env, {
+      userId: "usr_tel_rl",
+      plan: "free",
+      currentMessage: "hello",
+    });
+    expect(decideRes.status).toBe(200);
   });
 });

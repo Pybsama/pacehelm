@@ -14,6 +14,9 @@
     "WORKERS_AI_DECIDER_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
     "HARNESS_STATE_BACKEND": "do"
   },
+  // Required secrets (configure via `wrangler secret put <NAME>`, never commit values):
+  // - HARNESS_HMAC_SECRET: shared secret for HMAC-SHA256 gateway-signed calls (`x-pacegate-{ts,sig}`)
+  // - PACEGATE_API_KEY (or comma-separated PACEGATE_API_TOKENS): optional direct Bearer token auth
   "durable_objects": {
     "bindings": [
       {

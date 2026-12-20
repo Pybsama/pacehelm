@@ -140,6 +140,12 @@ await myAgent.runTurn({
 
 To offload classification, hot policy distribution, and daily telemetry aggregation to Cloudflare Workers, copy [`cloud/wrangler.example.jsonc`](cloud/wrangler.example.jsonc) and expose [`createPaceGateCloudWorker`](cloud/src/worker.ts) (`/v1/harness/decide`, `/v1/harness/capabilities`, `/v1/harness/telemetry`, and policy endpoints).
 
+Configure at least one authentication secret via `wrangler secret put` (fail-closed by default):
+- `HARNESS_HMAC_SECRET` — shared HMAC-SHA256 secret for gateway-signed callers (`x-pacegate-ts` / `x-pacegate-sig`).
+- `PACEGATE_API_KEY` (or comma-separated `PACEGATE_API_TOKENS`) — direct `Authorization: Bearer <token>` caller authentication.
+
+When pointing a host runtime at this Worker, `gatewayBaseUrl` **must include the `/v1` suffix** (for example, `https://your-worker.example.com/v1`).
+
 ---
 
 ## How It Works
@@ -233,7 +239,7 @@ pacegate/
 │       ├── {api,i18n,registry,state,transport,index}.ts
 │       └── locales/{en,zh-Hans,zh-Hant}.json
 ├── cloud/                                  # Optional Cloudflare Worker (@pacegate/cloud)
-│   ├── wrangler.example.jsonc              # Template config (Workers AI + KV policy/telemetry)
+│   ├── wrangler.example.jsonc              # Template config (Workers AI + PaceGateStateDO + KV policy/telemetry)
 │   └── src/                                # createPaceGateCloudWorker, decider, policy & telemetry
 ├── examples/minimal-agent/                 # Zero-cloud standalone lifecycle, eval & quota replay demos
 │   ├── demo.ts                             # End-to-end clarifying -> isolated -> L1 verify -> OTB eval demo

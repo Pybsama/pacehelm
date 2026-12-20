@@ -63,6 +63,7 @@ export interface RouteWindowObservation {
 /** Controls Bayesian shrinkage and temporal recency weighting during stat fusion. */
 export interface FuseRouteStatsOptions {
   priorWeight?: number;
+  infraPriorWeight?: number;
   decayHalfLifeMs?: number;
   maxObservedWeight?: number;
 }
@@ -394,6 +395,12 @@ export function fuseRouteStats(
     typeof options?.priorWeight === "number" && Number.isFinite(options.priorWeight) && options.priorWeight > 0
       ? options.priorWeight
       : 8;
+  const infraPriorWeight =
+    typeof options?.infraPriorWeight === "number" &&
+    Number.isFinite(options.infraPriorWeight) &&
+    options.infraPriorWeight > 0
+      ? options.infraPriorWeight
+      : 2;
   const maxObservedWeight =
     typeof options?.maxObservedWeight === "number" &&
     Number.isFinite(options.maxObservedWeight) &&
@@ -403,6 +410,7 @@ export function fuseRouteStats(
 
   const rawWeight = effectiveSamples / (effectiveSamples + priorWeight);
   const weight = Math.min(maxObservedWeight, rawWeight);
+  const infraWeight = Math.min(maxObservedWeight, effectiveSamples / (effectiveSamples + infraPriorWeight));
 
   const obsSuccess = resolveObservedRate(observed.successRate, observed.successCount, observed.sampleCount);
   const obsRework = resolveObservedRate(observed.reworkRate, observed.reworkCount, observed.sampleCount);
@@ -416,7 +424,7 @@ export function fuseRouteStats(
     qualityScore: blendUnitStat(safePrior.qualityScore, observed.avgQualityScore, weight),
     successRate: blendUnitStat(safePrior.successRate, obsSuccess, weight),
     reworkRate: blendUnitStat(safePrior.reworkRate, obsRework, weight),
-    infraFailureRate: obsInfra === undefined ? 0 : round4(weight * obsInfra),
+    infraFailureRate: obsInfra === undefined ? 0 : round4(infraWeight * obsInfra),
     ttftMs: blendLatencyStat(safePrior.ttftMs, obsTtft, weight),
     durationMs: blendLatencyStat(safePrior.durationMs, observed.avgDurationMs, weight),
     cacheHitRatio: blendUnitStat(safePrior.cacheHitRatio, observed.avgCacheHitRatio, weight),

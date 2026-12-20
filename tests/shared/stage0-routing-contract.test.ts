@@ -215,6 +215,20 @@ describe("fuseRouteStats", () => {
     expect(highN.qualityScore).toBe(0.97);
     expect(highN.ttftMs).toBe(480);
     expect(highN.infraFailureRate).toBe(0.095);
+
+    // Cold-start infra outages use infraPriorWeight=2 by default so 2/2 failures immediately reach 0.5.
+    const coldOutage = fuseRouteStats(
+      { qualityScore: 0.8 },
+      { sampleCount: 2, infraFailureCount: 2 },
+    );
+    expect(coldOutage.infraFailureRate).toBe(0.5);
+
+    const customInfraPrior = fuseRouteStats(
+      { qualityScore: 0.8 },
+      { sampleCount: 2, infraFailureCount: 2 },
+      { infraPriorWeight: 6 },
+    );
+    expect(customInfraPrior.infraFailureRate).toBe(0.25);
   });
 
   it("applies exponential recency decay and stays finite under NaN/negative inputs", () => {

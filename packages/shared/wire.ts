@@ -57,6 +57,7 @@ export const HarnessCapabilitiesResponseSchema = z.strictObject({
   features: z.strictObject({
     taskDifficultySignal: z.boolean(),
     hotPolicyKv: z.boolean(),
+    durableStateDo: z.boolean().optional(),
     telemetry: z.boolean(),
     verificationTier: z.boolean().optional(),
     statefulCascade: z.boolean().optional(),

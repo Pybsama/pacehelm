@@ -14,10 +14,13 @@ pnpm check
 ```
 
 `pnpm check` runs:
-1. `oxlint --deny-warnings` across `cloud`, `packages`, `examples`, and `tests`
+1. `oxlint --deny-warnings` across `cloud`, `packages`, `examples`, `scripts`, and `tests`
 2. TypeScript checks (`tsconfig.server.json`, `tsconfig.ui.json`, and `@pacegate/cloud`)
-3. Vitest suites (`tests/shared`, `tests/core`, `tests/react-ui`, `cloud/test`)
-4. Zero-cloud standalone demo (`node examples/minimal-agent/demo.ts`)
+3. Vitest suites (`tests/shared`, `tests/core`, `tests/react-ui`, `tests/examples`, `cloud/test`)
+4. Distribution build & tarball consumer smoke test (`pnpm build` and `pnpm pack:smoke`)
+5. Zero-cloud standalone demo (`node examples/minimal-agent/demo.ts`)
+6. Offline shared-quota replay (`node examples/minimal-agent/replay.ts`)
+7. Trace benchmark pipeline smoke fixture (`node examples/trace-benchmark/run.ts`)
 
 ## Architectural Rules
 

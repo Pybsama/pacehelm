@@ -119,7 +119,7 @@ export const DEFAULT_LIFECYCLE_THRESHOLDS: LifecycleThresholds = {
   isolatedMinTurns: 2,
   isolatedMinContextPct: 15,
   phaseCompleteMinConfidence: 0.75,
-  difficultyMinConfidence: 0.65,
+  difficultyMinConfidence: 0.5,
 };
 
 export interface SessionLifecycleDecision {
@@ -589,15 +589,40 @@ export function stripEmails(text: string): string {
   return chunks.join("");
 }
 
-/** Strips emails, credential-like tokens, and env secret assignments before any evaluation payload leaves the host. */
-export function redactSensitiveText(raw: string): string {
-  return stripEmails(raw)
+const URI_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{1,15}:\/\/)[^/\s:@]{1,64}:[^/\s@]{1,128}@/gi;
+const JSON_STRING_FIELD_RE = /"([^"\r\n]{1,64})"\s*:\s*"[^"\r\n]{6,}"/g;
+const SENSITIVE_KEY_NAME_RE = /(?:api[_-]?key|secret|token|password|passphrase)/i;
+
+function redactUriCredentials(text: string): string {
+  return text.replace(URI_CREDENTIALS_RE, "$1[REDACTED]@");
+}
+
+function redactCloudAndProviderTokens(text: string): string {
+  return text
     .replace(/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9._-]{8,}\b/g, "[REDACTED_KEY]")
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_KEY]")
-    .replace(/\b(?:pg|tok|key)_[A-Za-z0-9._+-]{12,}\b/gi, "[REDACTED_TOKEN]")
+    .replace(/\bgithub_pat_\w{20,}\b/g, "[REDACTED_KEY]")
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED_KEY]")
+    .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, "[REDACTED_KEY]")
+    .replace(/\bhf_[A-Za-z0-9]{20,}\b/g, "[REDACTED_KEY]")
+    .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, "[REDACTED_KEY]")
+    .replace(/\b(?:pg|tok|key)_[a-z0-9._+-]{12,}\b/gi, "[REDACTED_TOKEN]");
+}
+
+function redactJsonSecretValues(text: string): string {
+  return text.replace(JSON_STRING_FIELD_RE, (match, key: string) =>
+    SENSITIVE_KEY_NAME_RE.test(key) ? `"${key}":"[REDACTED]"` : match,
+  );
+}
+
+/** Strips URI credentials, emails, credential-like tokens, JSON secret values, and env assignments before telemetry leaves the host. */
+export function redactSensitiveText(raw: string): string {
+  // Run URI credential redaction before stripEmails so dotless and dotted internal hosts stay intact.
+  const withoutEmails = stripEmails(redactUriCredentials(raw));
+  return redactJsonSecretValues(redactCloudAndProviderTokens(withoutEmails))
     .replace(/\bBearer\s+[A-Za-z0-9._+/=-]{8,}\b/gi, "Bearer [REDACTED]")
     .replace(
-      /(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)/g,
+      /(-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY-----)[\s\S]*?(-----END [A-Z0-9 ]{0,48}PRIVATE KEY-----)/g,
       "$1[REDACTED]$2",
     )
     .replace(

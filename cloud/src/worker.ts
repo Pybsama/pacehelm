@@ -27,6 +27,67 @@ const HMAC_HEX_SIG_RE = /^[0-9a-f]{64}$/;
 const EPOCH_SEC_RE = /^\d{1,12}$/;
 const TEXT_ENCODER = new TextEncoder();
 
+const TELEMETRY_PER_MINUTE_LIMITS: Record<PlanTier, number> = {
+  free: 60,
+  pro: 180,
+  pro_plus: 360,
+};
+const telemetryMinuteCounters = new Map<string, { bucket: number; count: number }>();
+
+export function resetTelemetryRateLimitsForTests(): void {
+  telemetryMinuteCounters.clear();
+}
+
+function checkTelemetryRateLimit(
+  caller: DeciderCallerContext,
+  nowMs: number,
+): { allowed: true } | { allowed: false; retryAfterSec: number } {
+  const limit = TELEMETRY_PER_MINUTE_LIMITS[caller.plan] ?? TELEMETRY_PER_MINUTE_LIMITS.free;
+  const bucket = Math.floor(nowMs / 60_000);
+  if (telemetryMinuteCounters.size > 1_000) {
+    for (const [key, entry] of telemetryMinuteCounters.entries()) {
+      if (entry.bucket !== bucket) telemetryMinuteCounters.delete(key);
+    }
+  }
+  const existing = telemetryMinuteCounters.get(caller.userId);
+  const count = existing?.bucket === bucket ? existing.count : 0;
+  if (count >= limit) {
+    const retryAfterSec = Math.max(1, Math.ceil(((bucket + 1) * 60_000 - nowMs) / 1_000));
+    return { allowed: false, retryAfterSec };
+  }
+  telemetryMinuteCounters.set(caller.userId, { bucket, count: count + 1 });
+  return { allowed: true };
+}
+
+async function handleHarnessTelemetry(
+  request: Request,
+  env: Env,
+  caller: DeciderCallerContext,
+  kv: KVNamespace | undefined,
+  nowMs: number,
+): Promise<Response> {
+  const rl = checkTelemetryRateLimit(caller, nowMs);
+  if (!rl.allowed) {
+    return jsonResponse(
+      { error: "telemetry_rate_limited", retryAfterSec: rl.retryAfterSec },
+      429,
+      { "retry-after": String(rl.retryAfterSec) },
+    );
+  }
+  const bodyText = await readBoundedText(request, MAX_DECIDER_BODY_BYTES).catch(() => null);
+  if (bodyText === null) return jsonResponse({ error: "request_too_large" }, 413);
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(bodyText);
+  } catch {
+    return jsonResponse({ error: "invalid_json" }, 400);
+  }
+  const parsed = HarnessTelemetryEventSchema.safeParse(parsedJson);
+  if (!parsed.success) return jsonResponse({ error: "invalid_telemetry" }, 400);
+  await recordHarnessTelemetry(kv, parsed.data, { stateDo: resolveStateDoNamespace(env), nowMs });
+  return jsonResponse({ ok: true }, 202);
+}
+
 export interface PaceGateCloudWorkerOptions {
   upstreamFetch?: typeof fetch;
   serviceName?: string;
@@ -299,18 +360,7 @@ export function createPaceGateCloudWorker(options?: PaceGateCloudWorkerOptions) 
       }
 
       if (request.method === "POST" && url.pathname === "/v1/harness/telemetry") {
-        const bodyText = await readBoundedText(request, MAX_DECIDER_BODY_BYTES).catch(() => null);
-        if (bodyText === null) return jsonResponse({ error: "request_too_large" }, 413);
-        let parsedJson: unknown;
-        try {
-          parsedJson = JSON.parse(bodyText);
-        } catch {
-          return jsonResponse({ error: "invalid_json" }, 400);
-        }
-        const parsed = HarnessTelemetryEventSchema.safeParse(parsedJson);
-        if (!parsed.success) return jsonResponse({ error: "invalid_telemetry" }, 400);
-        await recordHarnessTelemetry(kv, parsed.data, { stateDo: resolveStateDoNamespace(env), nowMs });
-        return jsonResponse({ ok: true }, 202);
+        return handleHarnessTelemetry(request, env, caller, kv, nowMs);
       }
 
       return jsonResponse({ error: "not_found" }, 404);

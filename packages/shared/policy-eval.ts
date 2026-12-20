@@ -333,14 +333,9 @@ function matchesProviderBoundary(
   if (curProv && optProv) {
     return optProv === curProv;
   }
-  if (!curProv && !optProv) {
-    const optVendor = modelVendor(opt.id);
-    return Boolean(currentVendor && optVendor && optVendor === currentVendor);
-  }
-  if (!currentOpt && optProv) {
-    return Boolean(currentVendor && optProv === currentVendor);
-  }
-  return false;
+  const effectiveCur = curProv ?? currentVendor;
+  const effectiveOpt = optProv ?? modelVendor(opt.id);
+  return Boolean(effectiveCur && effectiveOpt && effectiveOpt === effectiveCur);
 }
 
 function filterCrossBoundaryCandidates(params: {
@@ -414,8 +409,16 @@ function selectCrossBoundaryModel(input: {
   });
 
   // Never downgrade into models explicitly marked excludeFromAutoDowngrade.
-  const eligible = scored.filter((item) => !(item.excludedDowngrade && TIER_RANK[item.tier] <= TIER_RANK[wantedTier]));
-  const pool = eligible.length > 0 ? eligible : scored;
+  const eligible = scored.filter(
+    (item) =>
+      !(
+        item.excludedDowngrade &&
+        (TIER_RANK[item.tier] < TIER_RANK[currentInfo.tier] ||
+          (!currentInfo.known && TIER_RANK[item.tier] <= TIER_RANK[wantedTier]))
+      ),
+  );
+  if (eligible.length === 0) return null;
+  const pool = eligible;
 
   const exactTier = pool.filter((p) => p.tier === wantedTier);
   const picked =
@@ -483,8 +486,13 @@ export function extractTaskDifficultyProbs(raw: unknown): TaskDifficultyProbs | 
 
 function normalizeDifficultyDistribution(
   probs: TaskDifficultyProbs | undefined,
+  selectedDifficulty: TaskDifficulty,
 ): Record<TaskDifficulty, number> | null {
   if (!probs) return null;
+  const selectedVal = probs[selectedDifficulty];
+  if (typeof selectedVal !== "number" || !Number.isFinite(selectedVal) || selectedVal < 0) {
+    return null;
+  }
   const out: Record<TaskDifficulty, number> = {
     trivial: 0,
     standard: 0,
@@ -569,7 +577,7 @@ export function resolveEffectiveDifficulty(
 ): TaskDifficulty {
   const safeP = clampUnit(difficultyP);
   const safeMin = clampUnit(minConfidence);
-  const dist = normalizeDifficultyDistribution(difficultyProbs);
+  const dist = normalizeDifficultyDistribution(difficultyProbs, difficulty);
   if (dist !== null) {
     return resolveCumulativeDifficulty(difficulty, dist, safeMin, tierMinConfidence);
   }

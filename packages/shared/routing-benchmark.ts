@@ -214,6 +214,21 @@ export interface ReplayTask {
 export interface ReplayQuotaOptions {
   /** Relative cost penalty weight subtracted from normalized headroom score under `"headroom"` policy. Default `0.25`. */
   costPenaltyWeight?: number;
+  /** Optional fixed cost denominator for stable IIA headroom ranking across tasks. */
+  referenceMaxCost?: number;
+}
+
+function resolveHeadroomMaxCost(
+  candidates: ReadonlyArray<{ choice: ReplayChoice }>,
+  eligible: ReadonlyArray<{ choice: ReplayChoice }>,
+  referenceMaxCost: number | undefined,
+): number {
+  if (!eligible.every((candidate) => candidate.choice.cost !== undefined)) return 0;
+  if (referenceMaxCost !== undefined) return referenceMaxCost;
+  if (candidates.every((candidate) => candidate.choice.cost !== undefined)) {
+    return Math.max(...candidates.map((candidate) => candidate.choice.cost!));
+  }
+  return Math.max(...eligible.map((candidate) => candidate.choice.cost!));
 }
 
 function validateWindow(w: QuotaWindow, start: number) {
@@ -249,6 +264,10 @@ export function replayQuota(
   const costPenaltyWeight = options?.costPenaltyWeight ?? DEFAULT_COST_WEIGHT;
   if (!Number.isFinite(costPenaltyWeight) || costPenaltyWeight < 0) {
     throw new RangeError("Invalid cost penalty weight");
+  }
+  const referenceMaxCost = options?.referenceMaxCost;
+  if (referenceMaxCost !== undefined && (!Number.isFinite(referenceMaxCost) || referenceMaxCost <= 0)) {
+    throw new RangeError("Invalid reference max cost");
   }
   const windows = initial.map((w) => ({ ...w }));
   const pools = new Map<string, QuotaWindow[]>();
@@ -289,13 +308,12 @@ export function replayQuota(
     const eligible = candidates.filter((candidate) => candidate.headroom >= 0);
     if (policy === "headroom" && eligible.length > 1) {
       // Apply cost-penalty ranking only when every eligible candidate in the round has an explicit cost;
-      // otherwise rank purely by headroom so unpriced candidates never receive a spurious zero-cost bonus.
-      const allEligiblePriced = eligible.every((candidate) => candidate.choice.cost !== undefined);
-      const maxCost = allEligiblePriced ? Math.max(...eligible.map((candidate) => candidate.choice.cost!)) : 0;
+      // use referenceMaxCost (or full candidate set maxCost when all candidates are priced) for IIA stability.
+      const maxCost = resolveHeadroomMaxCost(candidates, eligible, referenceMaxCost);
       const scored = eligible.map((candidate) => ({
         candidate,
         effectiveScore:
-          allEligiblePriced && maxCost > 0
+          maxCost > 0
             ? candidate.headroom - costPenaltyWeight * (candidate.choice.cost! / maxCost)
             : candidate.headroom,
       }));

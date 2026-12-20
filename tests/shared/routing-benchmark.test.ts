@@ -311,3 +311,58 @@ it("gates headroom cost penalty on all eligible candidates being priced and retu
   expect(ineligibleUnpriced.decisions).toEqual(["cheap"]);
   expect(ineligibleUnpriced.totalCost).toBe(1);
 });
+
+it("keeps headroom cost-penalty ranking IIA-invariant when a pricey third pool exhausts (NEW-P2-4)", () => {
+  // Pool A: headroom=0.5, cost=1; Pool B: headroom=0.6, cost=5; Pool C: headroom=0.8, cost=10 (exhausts on task 2).
+  // With costPenaltyWeight=0.5 and full-candidate/reference maxCost=10:
+  //   A = 0.5 - 0.5*(1/10) = 0.45; B = 0.6 - 0.5*(5/10) = 0.35 -> A beats B even after C exhausts.
+  // Under old eligible-only maxCost=5: B = 0.6 - 0.5*(5/5) = 0.10, A = 0.5 - 0.5*(1/5) = 0.40 (or flip with different weights).
+  // Specifically pick A=(0.7, cost=1), B=(0.9, cost=2), C=(0.2, cost=10), weight=0.5:
+  //   maxCost=10 -> A=0.65, B=0.80 (B wins); old maxCost=2 -> A=0.45, B=0.40 (A flipped over B!).
+  const windows = [
+    { pool: "a", capacity: 10, remaining: 8, periodMs: 100, resetsAt: 100 },
+    { pool: "b", capacity: 10, remaining: 10, periodMs: 100, resetsAt: 100 },
+    { pool: "c", capacity: 10, remaining: 0, periodMs: 100, resetsAt: 100 },
+  ];
+  const resDefault = replayQuota(
+    0,
+    windows,
+    [
+      {
+        at: 0,
+        choices: [
+          { model: "a", pool: "a", units: 1, cost: 1 },
+          { model: "b", pool: "b", units: 1, cost: 2 },
+          { model: "c", pool: "c", units: 1, cost: 10 },
+        ],
+      },
+    ],
+    "headroom",
+    { costPenaltyWeight: 0.5 },
+  );
+  expect(resDefault.decisions).toEqual(["b"]);
+
+  // Explicit referenceMaxCost overrides candidate maxCost cleanly and validates positivity.
+  const resRef = replayQuota(
+    0,
+    [
+      { pool: "a", capacity: 10, remaining: 8, periodMs: 100, resetsAt: 100 },
+      { pool: "b", capacity: 10, remaining: 10, periodMs: 100, resetsAt: 100 },
+    ],
+    [
+      {
+        at: 0,
+        choices: [
+          { model: "a", pool: "a", units: 1, cost: 1 },
+          { model: "b", pool: "b", units: 1, cost: 2 },
+        ],
+      },
+    ],
+    "headroom",
+    { costPenaltyWeight: 0.5, referenceMaxCost: 10 },
+  );
+  expect(resRef.decisions).toEqual(["b"]);
+
+  expect(() => replayQuota(0, windows, [], "headroom", { referenceMaxCost: 0 })).toThrow(RangeError);
+  expect(() => replayQuota(0, windows, [], "headroom", { referenceMaxCost: -5 })).toThrow(RangeError);
+});

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -3581,9 +3581,10 @@ describe("Isolated worker hardening (interrupt propagation, host APIs, concurren
     const reloaded = JSON.parse(readFileSync(stateFile, "utf8")) as { threads: Record<string, { turnsSinceFreshOrCompact: number }> };
     expect(reloaded.threads["burst-9"]?.turnsSinceFreshOrCompact).toBe(10);
 
-    // Seed protected active threads with very old timestamps alongside >300 stale direct threads.
+    // Seed protected active threads alongside a stale clarifying thread and >300 stale direct threads.
+    const recentAt = Date.now() - 60_000;
     const activeEntries: Array<[string, Parameters<SessionLifecycleStore["patchThread"]>[1]]> = [
-      ["act-clarify", { phase: "clarifying", lastDecision: { at: 1 } as never }],
+      ["act-clarify", { phase: "clarifying", lastDecision: { at: recentAt } as never }],
       [
         "act-running",
         {
@@ -3628,6 +3629,7 @@ describe("Isolated worker hardening (interrupt propagation, host APIs, concurren
     for (const [id, patch] of activeEntries) {
       store.patchThread(id, patch);
     }
+    store.patchThread("stale-clarify", { phase: "clarifying", lastDecision: { at: 1 } as never });
     for (let i = 0; i < 310; i += 1) {
       store.patchThread(`done-${i}`, {
         phase: "direct",
@@ -3647,6 +3649,7 @@ describe("Isolated worker hardening (interrupt propagation, host APIs, concurren
     for (const [id] of activeEntries) {
       expect(afterEvict.getThread(id).phase).not.toBe("direct");
     }
+    expect(afterEvict.getThread("stale-clarify").phase).toBe("direct");
     expect(afterEvict.getThread("done-0").isolatedTask).toBeNull();
     expect(afterEvict.getThread("done-309").isolatedTask?.status).toBe("completed");
   });
@@ -3835,5 +3838,149 @@ describe("Isolated worker hardening (interrupt propagation, host APIs, concurren
     expect(store.getThread("t-eff-diff").isolatedTask?.taskDifficulty).toBe("complex");
     expect(store.getThread("t-eff-diff").isolatedTask?.verificationTier).toBe("checkpoint");
     expect(spawnedPolicies[0]?.autoRoute?.difficulty).toBe("complex");
+  });
+
+  it("reports transient flush errors and retries with bounded exponential backoff (NEW-P2-2)", async () => {
+    const dir = makeTempDir();
+    const blockerPath = join(dir, "session-lifecycle");
+    writeFileSync(blockerPath, "obstruct mkdir");
+    const flushErrors: unknown[] = [];
+    const store = new SessionLifecycleStore(dir, {
+      flushDebounceMs: 10,
+      flushRetryBaseMs: 20,
+      maxFlushRetries: 3,
+      onFlushError: (err) => flushErrors.push(err),
+    });
+
+    store.patchThread("th-retry", { turnsSinceFreshOrCompact: 7 });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(flushErrors.length).toBeGreaterThanOrEqual(1);
+
+    unlinkSync(blockerPath);
+    await new Promise((r) => setTimeout(r, 120));
+    const reloaded = new SessionLifecycleStore(dir);
+    expect(reloaded.getThread("th-retry").turnsSinceFreshOrCompact).toBe(7);
+  });
+
+  it("isolates throwing onFlushError callbacks without unhandled rejections or runaway retries (Harbor QA P2-2)", async () => {
+    const dir = makeTempDir();
+    writeFileSync(join(dir, "session-lifecycle"), "obstruct mkdir");
+    let calls = 0;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const store = new SessionLifecycleStore(dir, {
+        flushDebounceMs: 5,
+        flushRetryBaseMs: 10,
+        maxFlushRetries: 2,
+        onFlushError: () => {
+          calls += 1;
+          throw new Error("callback boom");
+        },
+      });
+      store.patchThread("th-throw", { turnsSinceFreshOrCompact: 3 });
+      await new Promise((r) => setTimeout(r, 150));
+      expect(calls).toBe(3);
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("clears pendingBaselineCaptures on abandon, accept, manual fresh start, and stale sweep (NEW-P2-1)", async () => {
+    const dir = makeTempDir();
+    const store = new SessionLifecycleStore(dir);
+    const engine = new SessionLifecycleEngine({
+      store,
+      judge: new SessionLifecycleJudgeClient({
+        gatewayBaseUrl: () => null,
+        gatewayToken: () => null,
+      }),
+      getRecentExchanges: () => [],
+      getContextUsagePct: () => ({ pct: 10 }),
+      getThreadRuntime: () => ({ driverKind: "codex", model: "gpt-4.1", place: "local", contextPct: 10 }),
+      hasWorkspaceDiff: () => false,
+      startFresh: () => null,
+      spawnEphemeralWorker: async () => ({ workerThreadId: "w-x" }),
+      sendToWorker: async () => true,
+      deleteWorkerTask: () => {},
+      appendMainNotice: () => {},
+      scheduleWarmCompact: () => {},
+      interruptWorker: async () => {},
+      replayWithPriorContext: async () => {},
+      broadcastState: () => {},
+    });
+
+    const internal = engine as unknown as {
+      preRunBaselines: Map<string, unknown>;
+      pendingBaselineCaptures: Map<string, Promise<void>>;
+    };
+    const cases: Array<{ label: string; workerId: string; cleanup: () => void }> = [
+      {
+        label: "abandon",
+        workerId: "w-abandon",
+        cleanup: () => {
+          store.patchThread("t-abandon", {
+            phase: "executing_isolated",
+            isolatedTask: { mainThreadId: "t-abandon", workerThreadId: "w-abandon", brief: "b", status: "running", recentSteps: [], updatedAt: Date.now() },
+          });
+          engine.abandonIsolated("b1", "t-abandon");
+        },
+      },
+      {
+        label: "accept",
+        workerId: "w-accept",
+        cleanup: () => {
+          store.patchThread("t-accept", {
+            phase: "awaiting_acceptance",
+            isolatedTask: { mainThreadId: "t-accept", workerThreadId: "w-accept", brief: "b", status: "awaiting_acceptance", recentSteps: [], updatedAt: Date.now() },
+          });
+          engine.acceptIsolated("b1", "t-accept");
+        },
+      },
+      {
+        label: "fresh",
+        workerId: "w-fresh",
+        cleanup: () => {
+          store.patchThread("t-fresh", {
+            phase: "executing_isolated",
+            isolatedTask: { mainThreadId: "t-fresh", workerThreadId: "w-fresh", brief: "b", status: "running", recentSteps: [], updatedAt: Date.now() },
+          });
+          engine.onManualFreshStart("t-fresh", "b1");
+        },
+      },
+      {
+        label: "sweep",
+        workerId: "w-sweep",
+        cleanup: () => {
+          store.patchThread("t-sweep", {
+            phase: "awaiting_fix",
+            isolatedTask: { mainThreadId: "t-sweep", workerThreadId: "w-sweep", brief: "b", status: "awaiting_fix", recentSteps: [], updatedAt: 1 },
+          });
+          engine.sweepStaleWorkers(() => "b1");
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      let resolveCapture!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        resolveCapture = resolve;
+      }).then(() => {
+        if (internal.pendingBaselineCaptures.get(c.workerId) === promise) {
+          internal.preRunBaselines.set(c.workerId, { label: c.label });
+          internal.pendingBaselineCaptures.delete(c.workerId);
+        }
+      });
+      internal.preRunBaselines.set(c.workerId, { initial: true });
+      internal.pendingBaselineCaptures.set(c.workerId, promise);
+      c.cleanup();
+      expect(internal.preRunBaselines.has(c.workerId)).toBe(false);
+      expect(internal.pendingBaselineCaptures.has(c.workerId)).toBe(false);
+      resolveCapture();
+      await promise;
+      expect(internal.preRunBaselines.has(c.workerId)).toBe(false);
+    }
   });
 });
