@@ -17,6 +17,8 @@
   <a href="#how-it-works">How It Works</a> |
   <a href="#research-foundation--citations">Research &amp; Citations</a> |
   <a href="#roadmap">Roadmap</a> |
+  <a href="CHANGELOG.md">Changelog</a> |
+  <a href="llms.txt">llms.txt</a> |
   <a href="#contributing">Contributing</a>
 </p>
 
@@ -34,6 +36,13 @@
 **Bring cache-safe, quality-preserving compute routing and structured lifecycle control to stateful AI agents.**
 
 Most LLM routers assume stateless, single-turn Q&A: swapping models mid-thread invalidates provider Prompt KV-Caches, blind cascade retries collide with file edits and tool side effects, and naive token cutting degrades complex multi-step reasoning. `PaceGate` wraps multi-turn coding and tool-using agent hosts **outside each turn** — your host keeps its own runtime, tools, credentials, workspace management, and UI, while PaceGate governs planning guardrails, isolated execution, compute allocation, and verification.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pacegate-contrast-dark.svg">
+    <img src="assets/pacegate-contrast-light.svg" alt="Stateless LLM routers vs PaceGate cache-safe lifecycle harness" width="100%"/>
+  </picture>
+</p>
 
 ### Project Goals
 
@@ -64,6 +73,11 @@ Requires **Node.js `>= 22`** and **`pnpm`** (no API keys or cloud account requir
 pnpm install
 pnpm example
 ```
+
+<p align="center">
+  <img src="assets/pacegate-demo.gif" alt="PaceGate pnpm example terminal walkthrough" width="820"/>
+</p>
+<p align="center"><sub>Captured from <code>pnpm example</code> (zero cloud / no API keys). The trailing <code>OptimalThinkingBench</code> evaluation block uses synthetic sample records for illustration.</sub></p>
 
 [`examples/minimal-agent/demo.ts`](examples/minimal-agent/demo.ts) walks through an end-to-end lifecycle run: read-only clarifying -> side question preserving `planAnchor` -> confirmation spawning an isolated worker upgraded at a clean boundary -> deterministic L1 verification -> computing $\text{AUC}_{\text{OAC}}$, $\text{Score}_{\text{ut}}$, $F_1^{\text{otb}}$, and `gainOverBaseline` via `evaluateOptimalThinking()`. Note that the offline evaluation block in `demo.ts` uses **synthetic sample records** for demonstration rather than live benchmark measurements.
 

@@ -17,6 +17,8 @@
   <a href="#工作原理">工作原理</a> |
   <a href="#研究基础与论文引用说明">研究与论文引用</a> |
   <a href="#演进路线图">路线图</a> |
+  <a href="CHANGELOG.md">更新日志</a> |
+  <a href="llms.txt">llms.txt</a> |
   <a href="#参与贡献">参与贡献</a>
 </p>
 
@@ -34,6 +36,13 @@
 **为有状态 AI Agent 提供缓存安全、不损质量的自适应算力路由与结构化生命周期控制。**
 
 现有的大多数 LLM 路由器面向的是无状态单轮问答：在多轮会话中直接切换模型会破坏供应商 Prompt KV-Cache，盲目级联重试会与文件修改和工具副作用冲突，单纯压低 token 消耗又会损伤复杂多步推理。`PaceGate` 在多轮编程与工具调用 Agent 宿主的**每一轮外部**包裹一层生命周期与路由控制面——宿主继续保有自己的运行时、工具集、凭据、工作区管理与界面，而由 PaceGate 统一负责规划护栏、隔离执行、算力调度与验收闭环。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pacegate-contrast-dark.svg">
+    <img src="assets/pacegate-contrast-light.svg" alt="传统无状态 LLM 路由器与 PaceGate 缓存安全生命周期底座对比" width="100%"/>
+  </picture>
+</p>
 
 ### 项目目标
 
@@ -64,6 +73,11 @@ PaceGate 的核心目标，是让有状态、多轮工具调用的 AI Agent 自�
 pnpm install
 pnpm example
 ```
+
+<p align="center">
+  <img src="assets/pacegate-demo.gif" alt="PaceGate pnpm example 零云端交互演示" width="820"/>
+</p>
+<p align="center"><sub>录制自真实 <code>pnpm example</code> 输出（零云端 / 无需 API Key）。末尾 <code>OptimalThinkingBench</code> 评估块使用合成示范样本，仅用于展示计算流程。</sub></p>
 
 [`examples/minimal-agent/demo.ts`](examples/minimal-agent/demo.ts) 会完整演示一条生命周期链路：模糊需求进入只读澄清 -> 旁路提问退出澄清但保留 `planAnchor` -> 确认方案后在干净边界拉起升级档位的隔离 Worker -> 确定性 L1 验收检查 -> 调用 `evaluateOptimalThinking()` 计算 $\text{AUC}_{\text{OAC}}$、$\text{Score}_{\text{ut}}$、$F_1^{\text{otb}}$ 与 `gainOverBaseline`。注意：`demo.ts` 中的离线评估部分使用的是**合成示范样本（synthetic sample records）**，仅用于展示计算逻辑，并非线上基准评测数据。
 

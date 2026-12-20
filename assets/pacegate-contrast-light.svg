@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-labelledby="contrast-light-title contrast-light-desc">
+  <title id="contrast-light-title">Stateless LLM Routers vs PaceGate Cache-Safe Lifecycle Harness</title>
+  <desc id="contrast-light-desc">Side-by-side comparison showing why stateless mid-thread model switching breaks prompt KV-cache and causes dirty retries, whereas PaceGate keeps the main model fixed intra-thread, scales effort safely, isolates workers at clean boundaries, and runs L1/L2 verification.</desc>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="960" height="440" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="480" y="42" text-anchor="middle" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="21" font-weight="800" letter-spacing="-0.02em">Why Stateless LLM Routers Backfire in Stateful Coding Agents</text>
+  <text x="480" y="64" text-anchor="middle" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="13">Prompt KV-Cache preservation · Isolated side-effect safety · Balanced reasoning compute</text>
+
+  <!-- LEFT CARD: Stateless Router -->
+  <rect x="28" y="84" width="440" height="330" rx="14" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.5"/>
+  <rect x="48" y="102" width="186" height="24" rx="12" fill="#FEE2E2" stroke="#DC2626" stroke-width="1"/>
+  <text x="141" y="118" text-anchor="middle" fill="#B91C1C" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11" font-weight="700">STATELESS ROUTERS TODAY</text>
+  <text x="48" y="148" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="15.5" font-weight="700">Mid-thread model swaps &amp; blind retries</text>
+
+  <!-- Left Flow Row 1: Cache bust -->
+  <rect x="48" y="166" width="112" height="46" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+  <text x="104" y="186" text-anchor="middle" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">Turn 1 · Model A</text>
+  <text x="104" y="202" text-anchor="middle" fill="#64748B" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5">Warm KV-Cache</text>
+
+  <line x1="160" y1="189" x2="188" y2="189" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
+  <polygon points="188,184 198,189 188,194" fill="#DC2626"/>
+
+  <rect x="198" y="166" width="112" height="46" rx="8" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.5"/>
+  <text x="254" y="186" text-anchor="middle" fill="#B91C1C" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">Turn 2 · Model B</text>
+  <text x="254" y="202" text-anchor="middle" fill="#DC2626" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5">Prefix Cache MISS</text>
+
+  <line x1="310" y1="189" x2="338" y2="189" stroke="#DC2626" stroke-width="2"/>
+  <polygon points="338,184 348,189 338,194" fill="#DC2626"/>
+
+  <rect x="348" y="166" width="100" height="46" rx="8" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.2"/>
+  <text x="398" y="186" text-anchor="middle" fill="#991B1B" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11" font-weight="700">Full Rebuild</text>
+  <text x="398" y="202" text-anchor="middle" fill="#B91C1C" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5">Costly tokens</text>
+
+  <!-- Left Bullets -->
+  <rect x="48" y="228" width="400" height="48" rx="8" fill="#FFFFFF" stroke="#FECACA" stroke-width="1"/>
+  <circle cx="66" cy="252" r="9" fill="#FEE2E2"/>
+  <text x="66" y="256" text-anchor="middle" fill="#DC2626" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="800">1</text>
+  <text x="84" y="248" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="700">KV-Cache busted on every switch</text>
+  <text x="84" y="264" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11">Swapping models mid-thread invalidates provider prefix caches.</text>
+
+  <rect x="48" y="286" width="400" height="48" rx="8" fill="#FFFFFF" stroke="#FECACA" stroke-width="1"/>
+  <circle cx="66" cy="310" r="9" fill="#FEE2E2"/>
+  <text x="66" y="314" text-anchor="middle" fill="#DC2626" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="800">2</text>
+  <text x="84" y="306" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="700">Dirty workspace retries &amp; side-effect collisions</text>
+  <text x="84" y="322" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11">Blind cascade retries re-run prompts after tools edit files.</text>
+
+  <rect x="48" y="344" width="400" height="50" rx="8" fill="#FFFFFF" stroke="#FECACA" stroke-width="1"/>
+  <circle cx="66" cy="369" r="9" fill="#FEE2E2"/>
+  <text x="66" y="373" text-anchor="middle" fill="#DC2626" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="800">3</text>
+  <text x="84" y="364" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="700">Overthinking &amp; underthinking blind spots</text>
+  <text x="84" y="381" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11">Greetings &amp; builds share rules; infra drops skew eval metrics.</text>
+
+  <!-- Center Arrow -->
+  <circle cx="480" cy="249" r="14" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+  <path d="M475 249H485M481 244L486 249L481 254" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- RIGHT CARD: PaceGate -->
+  <rect x="492" y="84" width="440" height="330" rx="14" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.8"/>
+  <rect x="512" y="102" width="204" height="24" rx="12" fill="#DBEAFE" stroke="#2563EB" stroke-width="1"/>
+  <text x="614" y="118" text-anchor="middle" fill="#1D4ED8" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11" font-weight="700">PACEGATE HARNESS (OPEN)</text>
+  <text x="512" y="148" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="15.5" font-weight="700">Dual-axis cache-safe lifecycle control</text>
+
+  <!-- Right Flow Row 1: Axis A + Axis B -->
+  <rect x="512" y="166" width="142" height="46" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4"/>
+  <text x="583" y="186" text-anchor="middle" fill="#1D4ED8" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11.2" font-weight="700">Axis A · Main Thread</text>
+  <text x="583" y="202" text-anchor="middle" fill="#059669" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.2" font-weight="600">Model fixed · KV HIT</text>
+
+  <line x1="654" y1="189" x2="674" y2="189" stroke="#2563EB" stroke-width="2"/>
+  <polygon points="674,184 684,189 674,194" fill="#2563EB"/>
+
+  <rect x="684" y="166" width="124" height="46" rx="8" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="1.4"/>
+  <text x="746" y="186" text-anchor="middle" fill="#0369A1" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11.2" font-weight="700">Axis B · Boundary</text>
+  <text x="746" y="202" text-anchor="middle" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.2">Isolated Worker Tier</text>
+
+  <line x1="808" y1="189" x2="826" y2="189" stroke="#059669" stroke-width="2"/>
+  <polygon points="826,184 836,189 826,194" fill="#059669"/>
+
+  <rect x="836" y="166" width="76" height="46" rx="8" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
+  <text x="874" y="186" text-anchor="middle" fill="#065F46" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11" font-weight="700">L1 / L2</text>
+  <text x="874" y="202" text-anchor="middle" fill="#047857" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.2">Verify</text>
+
+  <!-- Right Bullets -->
+  <rect x="512" y="228" width="400" height="48" rx="8" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+  <circle cx="530" cy="252" r="9" fill="#DBEAFE"/>
+  <text x="530" y="256" text-anchor="middle" fill="#1D4ED8" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="800">A</text>
+  <text x="548" y="248" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="700">Intra-thread byte-fixed prefix + effort scaling</text>
+  <text x="548" y="264" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11">Scales effort/variant inside the thread; volatile instructions only.</text>
+
+  <rect x="512" y="286" width="400" height="48" rx="8" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+  <circle cx="530" cy="310" r="9" fill="#DBEAFE"/>
+  <text x="530" y="314" text-anchor="middle" fill="#1D4ED8" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="800">B</text>
+  <text x="548" y="306" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="700">Clean-boundary tiering &amp; Stateful Cascade</text>
+  <text x="548" y="322" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.4">Read-only clarifying first; redacted handoff packets on cascade.</text>
+
+  <rect x="512" y="344" width="400" height="50" rx="8" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.1"/>
+  <circle cx="530" cy="369" r="9" fill="#D1FAE5"/>
+  <text x="530" y="373" text-anchor="middle" fill="#047857" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="800">✓</text>
+  <text x="548" y="364" fill="#0F172A" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="700">Grounded L1/L2 verification &amp; honest eval</text>
+  <text x="548" y="381" fill="#475569" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.4">Git diff + AST checks · OptimalThinkingBench · infraFailed split.</text>
+</svg>

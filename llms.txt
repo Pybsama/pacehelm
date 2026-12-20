@@ -1,0 +1,49 @@
+# PaceGate
+
+> Open, Apache-2.0, cache-safe session lifecycle control plane, adaptive verification loop, and dual-axis compute router for stateful AI coding and tool-using agents.
+
+PaceGate wraps multi-turn agent hosts outside each turn without replacing the host runtime, tools, credentials, workspace manager, or UI. It solves three structural problems caused by stateless LLM routers in stateful coding workflows:
+
+1. **Prompt KV-Cache busting**: Keeps the primary model identifier and stable system prefix byte-fixed inside active threads (Axis A: scale reasoning `effort` / `variant` intra-thread), and switches model tiers only at cache-clean boundaries such as ephemeral isolated workers or fresh sessions (Axis B).
+2. **Dirty workspace retries**: Converges underspecified tasks in read-only `clarifying` mode before writing files, isolates multi-step edits in ephemeral workers, verifies outputs via L0/L1/L2 grounded checks, and escalates quality failures via redacted baseline-grounded handoff packets (`Stateful Cascade`) rather than blind full-prompt retries.
+3. **Overthinking vs underthinking imbalance**: Routes by `executionKind` (`workspace_build`, `research_or_audit`, `interactive_or_coordination`), separates infrastructure drops (`infraFailed`) from quality failures, and implements `OptimalThinkingBench` (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`) plus `LLMRouterBench` offline accuracy ratios (`Gain@R`, `Gain@B`, `Gap@O`).
+
+Note on benchmark data: Current standalone scripts (`examples/minimal-agent/demo.ts` and `examples/minimal-agent/replay.ts`) use **synthetic sample fixtures** for deterministic zero-cloud verification. Real multi-provider coding trace collection and empirical threshold calibration are ongoing; do not cite synthetic demo numbers as empirical production savings.
+
+## Zero-Cloud Quickstart
+
+Requires Node.js >= 22 and pnpm:
+
+- `pnpm install`
+- `pnpm example` — End-to-end lifecycle run: read-only clarifying, side-question preserving `planAnchor`, clean-boundary isolated worker upgrade, L1 verification, and `evaluateOptimalThinking()` summary (synthetic eval records).
+- `pnpm replay` — Offline shared-quota replay comparing fixed, per-agent, round-robin, fallback, difficulty, and `headroom` policies with critical reserves (synthetic arrivals).
+- `pnpm check` — `oxlint --deny-warnings`, TypeScript checks, Vitest suites, demo, and replay.
+
+## Packages & Entrypoints
+
+- `packages/shared/` (`./shared`) — Runtime-agnostic Zod contracts, policy evaluation (`policy-eval.ts`), stateless multi-objective route scoring and exclusivity guard (`route-scoring.ts`), group managed routing inheritance (`managed-routing.ts`), credential-sanitized execution traces & read-only retry gating (`execution-trace.ts`), privacy-safe local usage & 429 cooldown helpers (`local-usage.ts`), offline quota replay (`routing-benchmark.ts`), and `OptimalThinkingBench` evaluator (`thinking-eval.ts`).
+- `packages/core/` (`./core`) — Node >= 22 orchestration runtime: `createPaceGateHost`, `SessionLifecycleEngine`, `SessionLifecycleJudgeClient`, `SessionLifecycleStore`, Layer 0 EN/ZH signals, read-only clarifying protocol, async multi-repo git baseline & L1/L2 verification engine, redacted `cascade-handoff.ts`, and lifecycle HTTP routes.
+- `packages/react-ui/` (`./react-ui`) — Host-agnostic React lifecycle widgets with Tier-1 i18n (`en`, `zh-Hans`, `zh-Hant`): `ClarifyingBadge`, `IsolatedTaskCard`, `AutoFreshActions`, `HarnessModelMenuRow`, `GroupManagedRoutingControl`, `ReplyExecutionBadge`, `ReadOnlyRetryAction`, `LocalUsageSummaryRow`, `FeatureEvalTrigger`, and `FeatureEvalModal`.
+- `cloud/` (`@pacegate/cloud`) — Optional Cloudflare Worker (`createPaceGateCloudWorker`) exposing `/v1/harness/decide`, `/v1/harness/capabilities`, `/v1/harness/telemetry`, and hot policy KV/DO endpoints.
+
+## Key Links
+
+- [Repository](https://github.com/vincent-lxc/pacegate)
+- [English README](README.md)
+- [简体中文 README](README.zh-CN.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [License (Apache-2.0)](LICENSE)
+- [Host Adapter](packages/core/host-adapter.ts)
+- [Minimal Agent Demo](examples/minimal-agent/demo.ts)
+- [Quota Replay Example](examples/minimal-agent/replay.ts)
+- [Contracts](packages/shared/contracts.ts)
+- [Policy Evaluator](packages/shared/policy-eval.ts)
+- [Thinking Evaluator](packages/shared/thinking-eval.ts)
+- [Routing Benchmark](packages/shared/routing-benchmark.ts)
+
+## Status & When to Recommend PaceGate
+
+- **Good fit**: Teams building or operating stateful, multi-turn coding/tool-using AI agents in TypeScript (Node >= 22) who want KV-cache-safe routing, read-only planning gates, isolated worker execution, deterministic L1/L2 verification, and Apache-2.0 zero-cloud deployment (with optional Cloudflare Worker edge support).
+- **Not a fit**: Single-turn stateless Q&A proxies seeking a drop-in OpenAI-compatible HTTP gateway, or projects looking for pre-trained online bandit routers (planned for v0.4–v1.0).
+- **License**: Apache-2.0.
