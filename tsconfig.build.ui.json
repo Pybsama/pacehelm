@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.ui.json",
+  "compilerOptions": {
+    "rootDir": "packages",
+    "outDir": "dist",
+    "noEmit": false,
+    "declaration": true,
+    "declarationMap": false,
+    "sourceMap": false,
+    "allowImportingTsExtensions": false,
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": [
+    "packages/react-ui/**/*.ts",
+    "packages/react-ui/**/*.tsx",
+    "packages/react-ui/locales/*.json"
+  ]
+}

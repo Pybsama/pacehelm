@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "name": "pacegate-synthetic-coding-trace-fixture-v1",
+  "provenance": "synthetic",
+  "disclaimer": "SYNTHETIC FIXTURE ONLY — illustrative multi-turn coding sessions for pipeline verification. Do NOT cite these figures as empirical multi-provider benchmark data or production savings.",
+  "models": [
+    {
+      "id": "fast-tier",
+      "provider": "synthetic",
+      "tier": "fast",
+      "inputUsdPer1M": 0.4,
+      "cachedInputUsdPer1M": 0.04,
+      "outputUsdPer1M": 1.6
+    },
+    {
+      "id": "balanced-tier",
+      "provider": "synthetic",
+      "tier": "balanced",
+      "inputUsdPer1M": 3.0,
+      "cachedInputUsdPer1M": 0.3,
+      "outputUsdPer1M": 15.0
+    },
+    {
+      "id": "flagship-tier",
+      "provider": "synthetic",
+      "tier": "flagship",
+      "inputUsdPer1M": 15.0,
+      "cachedInputUsdPer1M": 1.5,
+      "outputUsdPer1M": 75.0
+    }
+  ],
+  "sessions": [
+    {
+      "id": "syn-01-css-question",
+      "dataset": "synthetic-coding",
+      "difficulty": "trivial",
+      "bucket": "overthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": true, "balanced-tier": true, "flagship-tier": true },
+      "statelessCompleted": true,
+      "pacegateCompleted": true,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 4200, "stablePrefixTokens": 3800, "outputTokens": 180, "thinkingTokens": 60, "statelessModelId": "fast-tier", "pacegateModelId": "fast-tier" },
+        { "turnIndex": 1, "boundary": "main_thread", "promptTokens": 4600, "stablePrefixTokens": 3800, "outputTokens": 140, "thinkingTokens": 40, "statelessModelId": "balanced-tier", "pacegateModelId": "fast-tier" }
+      ]
+    },
+    {
+      "id": "syn-02-log-lookup",
+      "dataset": "synthetic-coding",
+      "difficulty": "trivial",
+      "bucket": "overthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": true, "balanced-tier": true, "flagship-tier": true },
+      "statelessCompleted": true,
+      "pacegateCompleted": true,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 6400, "stablePrefixTokens": 5600, "outputTokens": 210, "thinkingTokens": 80, "statelessModelId": "fast-tier", "pacegateModelId": "fast-tier" },
+        { "turnIndex": 1, "boundary": "main_thread", "promptTokens": 6900, "stablePrefixTokens": 5600, "outputTokens": 190, "thinkingTokens": 70, "statelessModelId": "flagship-tier", "pacegateModelId": "fast-tier" }
+      ]
+    },
+    {
+      "id": "syn-03-json-field-rename",
+      "dataset": "synthetic-coding",
+      "difficulty": "standard",
+      "bucket": "overthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": false, "balanced-tier": true, "flagship-tier": true },
+      "statelessCompleted": true,
+      "pacegateCompleted": true,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 8000, "stablePrefixTokens": 7000, "outputTokens": 320, "thinkingTokens": 180, "hasWorkspaceSideEffect": true, "statelessModelId": "balanced-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 1, "boundary": "main_thread", "promptTokens": 8600, "stablePrefixTokens": 7000, "outputTokens": 280, "thinkingTokens": 160, "statelessModelId": "fast-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 2, "boundary": "main_thread", "promptTokens": 9200, "stablePrefixTokens": 7000, "outputTokens": 240, "thinkingTokens": 120, "statelessModelId": "balanced-tier", "statelessBlindRetry": true, "pacegateModelId": "balanced-tier" }
+      ]
+    },
+    {
+      "id": "syn-04-unit-test-fix",
+      "dataset": "synthetic-coding",
+      "difficulty": "standard",
+      "bucket": "overthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": false, "balanced-tier": true, "flagship-tier": true },
+      "statelessCompleted": true,
+      "pacegateCompleted": true,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 10000, "stablePrefixTokens": 8500, "outputTokens": 410, "thinkingTokens": 220, "hasWorkspaceSideEffect": true, "statelessModelId": "balanced-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 1, "boundary": "main_thread", "promptTokens": 10900, "stablePrefixTokens": 8500, "outputTokens": 350, "thinkingTokens": 190, "statelessModelId": "flagship-tier", "pacegateModelId": "balanced-tier" }
+      ]
+    },
+    {
+      "id": "syn-05-brownfield-refactor",
+      "dataset": "synthetic-coding",
+      "difficulty": "complex",
+      "bucket": "underthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": false, "balanced-tier": false, "flagship-tier": true },
+      "statelessCompleted": false,
+      "pacegateCompleted": true,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 14000, "stablePrefixTokens": 12000, "outputTokens": 380, "thinkingTokens": 200, "statelessModelId": "balanced-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 1, "boundary": "isolated_worker", "promptTokens": 9000, "stablePrefixTokens": 0, "outputTokens": 1600, "thinkingTokens": 900, "hasWorkspaceSideEffect": true, "statelessModelId": "flagship-tier", "statelessBlindRetry": true, "pacegateModelId": "flagship-tier" },
+        { "turnIndex": 2, "boundary": "main_thread", "promptTokens": 15200, "stablePrefixTokens": 12000, "outputTokens": 290, "thinkingTokens": 120, "statelessModelId": "balanced-tier", "pacegateModelId": "balanced-tier" }
+      ]
+    },
+    {
+      "id": "syn-06-concurrency-bug",
+      "dataset": "synthetic-coding",
+      "difficulty": "deep_reasoning",
+      "bucket": "underthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": false, "balanced-tier": false, "flagship-tier": true },
+      "statelessCompleted": false,
+      "pacegateCompleted": true,
+      "reworkCount": 1,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 16000, "stablePrefixTokens": 13500, "outputTokens": 340, "thinkingTokens": 180, "statelessModelId": "balanced-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 1, "boundary": "isolated_worker", "promptTokens": 10000, "stablePrefixTokens": 0, "outputTokens": 1200, "thinkingTokens": 620, "hasWorkspaceSideEffect": true, "statelessModelId": "flagship-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 2, "boundary": "cascade_worker", "promptTokens": 11500, "stablePrefixTokens": 0, "outputTokens": 1900, "thinkingTokens": 1150, "hasWorkspaceSideEffect": true, "statelessModelId": "balanced-tier", "statelessBlindRetry": true, "pacegateModelId": "flagship-tier" }
+      ]
+    },
+    {
+      "id": "syn-07-state-machine-audit",
+      "dataset": "synthetic-coding",
+      "difficulty": "complex",
+      "bucket": "underthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": false, "balanced-tier": true, "flagship-tier": true },
+      "statelessCompleted": true,
+      "pacegateCompleted": true,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 12500, "stablePrefixTokens": 10500, "outputTokens": 450, "thinkingTokens": 240, "statelessModelId": "balanced-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 1, "boundary": "main_thread", "promptTokens": 13400, "stablePrefixTokens": 10500, "outputTokens": 520, "thinkingTokens": 290, "statelessModelId": "flagship-tier", "pacegateModelId": "balanced-tier" }
+      ]
+    },
+    {
+      "id": "syn-08-api-migration",
+      "dataset": "synthetic-coding",
+      "difficulty": "deep_reasoning",
+      "bucket": "underthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": { "fast-tier": false, "balanced-tier": false, "flagship-tier": true },
+      "statelessCompleted": true,
+      "pacegateCompleted": true,
+      "turns": [
+        { "turnIndex": 0, "boundary": "main_thread", "promptTokens": 18000, "stablePrefixTokens": 15000, "outputTokens": 310, "thinkingTokens": 150, "statelessModelId": "flagship-tier", "pacegateModelId": "balanced-tier" },
+        { "turnIndex": 1, "boundary": "isolated_worker", "promptTokens": 12000, "stablePrefixTokens": 0, "outputTokens": 2100, "thinkingTokens": 1300, "hasWorkspaceSideEffect": true, "statelessModelId": "balanced-tier", "statelessBlindRetry": true, "pacegateModelId": "flagship-tier" },
+        { "turnIndex": 2, "boundary": "main_thread", "promptTokens": 19100, "stablePrefixTokens": 15000, "outputTokens": 260, "thinkingTokens": 110, "statelessModelId": "flagship-tier", "pacegateModelId": "balanced-tier" }
+      ]
+    }
+  ]
+}

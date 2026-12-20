@@ -20,6 +20,7 @@
     "packages/core/**/*.ts",
     "examples/**/*.ts",
     "tests/shared/**/*.ts",
-    "tests/core/**/*.ts"
+    "tests/core/**/*.ts",
+    "tests/examples/**/*.ts"
   ]
 }

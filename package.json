@@ -11,22 +11,61 @@
     "node": ">=22"
   },
   "exports": {
-    "./shared": "./packages/shared/index.ts",
-    "./core": "./packages/core/index.ts",
-    "./react-ui": "./packages/react-ui/index.ts"
+    "./shared": {
+      "types": "./dist/shared/index.d.ts",
+      "import": "./dist/shared/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
+    "./react-ui": {
+      "types": "./dist/react-ui/index.d.ts",
+      "import": "./dist/react-ui/index.js"
+    },
+    "./package.json": "./package.json"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "sideEffects": [
+    "./dist/react-ui/index.js"
+  ],
   "scripts": {
-    "lint": "oxlint --deny-warnings cloud packages examples tests",
+    "lint": "oxlint --deny-warnings cloud packages examples scripts tests",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.ui.json --noEmit && pnpm --filter @pacegate/cloud check",
+    "build": "node scripts/build-dist.mjs",
+    "prepack": "npm run build",
+    "pack:smoke": "node scripts/smoke-pack.mjs",
     "test": "pnpm test:core && pnpm test:cloud",
     "test:core": "vitest run --config vitest.config.ts",
     "test:cloud": "pnpm --filter @pacegate/cloud test",
     "replay": "node examples/minimal-agent/replay.ts",
     "example": "node examples/minimal-agent/demo.ts",
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm example && pnpm replay"
+    "bench:traces": "node examples/trace-benchmark/run.ts",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm pack:smoke && pnpm example && pnpm replay && pnpm bench:traces"
   },
   "dependencies": {
     "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "lucide-react": ">=0.400.0",
+    "react": ">=18.0.0",
+    "react-dom": ">=18.0.0"
+  },
+  "peerDependenciesMeta": {
+    "lucide-react": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^26.2.0",
