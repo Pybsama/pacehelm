@@ -60,6 +60,7 @@ export type VerificationPolicy = z.infer<typeof VerificationPolicySchema>;
 
 export const TASK_DIFFICULTIES = ["trivial", "standard", "complex", "deep_reasoning"] as const;
 export type TaskDifficulty = (typeof TASK_DIFFICULTIES)[number];
+export type TaskDifficultyProbs = Partial<Record<TaskDifficulty, number>>;
 
 export const EXECUTION_KINDS = [
   "workspace_build",

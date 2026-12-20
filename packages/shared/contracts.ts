@@ -7,6 +7,7 @@ import type {
   ExecutionKind,
   ModelTier,
   TaskDifficulty,
+  TaskDifficultyProbs,
   TurnExecutionPolicy,
   VerificationTier,
 } from "./policy-schema.ts";
@@ -48,6 +49,7 @@ export type {
   ModelTierProfile,
   RoutingStrategy,
   TaskDifficulty,
+  TaskDifficultyProbs,
   ThinkingBalance,
   TurnExecutionPolicy,
   VerificationPolicy,
@@ -133,6 +135,7 @@ export interface SessionLifecycleDecision {
   needsIsolatedExecP?: number;
   taskDifficulty?: TaskDifficulty;
   taskDifficultyP?: number;
+  taskDifficultyProbs?: TaskDifficultyProbs;
   executionKind?: ExecutionKind;
   executionKindP?: number;
   verificationTier?: VerificationTier;
@@ -246,6 +249,8 @@ export interface IsolatedTaskCardState {
   cascadeReason?: string;
   cascadeHistory?: ReadonlyArray<CascadeHopRecord>;
   taskDifficulty?: TaskDifficulty;
+  taskDifficultyP?: number;
+  taskDifficultyProbs?: TaskDifficultyProbs;
   updatedAt: number;
 }
 

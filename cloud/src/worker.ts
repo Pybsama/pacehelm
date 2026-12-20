@@ -275,11 +275,11 @@ export function createPaceGateCloudWorker(options?: PaceGateCloudWorkerOptions) 
         if (!options?.enableLegacySystemOne) {
           return jsonResponse({ error: "not_found" }, 404);
         }
-        return handleCapabilities(env, false, resolution);
+        return handleCapabilities(env, false, resolution, nowMs);
       }
 
       if (request.method === "GET" && url.pathname === "/v1/harness/capabilities") {
-        return handleCapabilities(env, true, resolution);
+        return handleCapabilities(env, true, resolution, nowMs);
       }
 
       if (request.method === "GET" && url.pathname === "/v1/harness/policy") {

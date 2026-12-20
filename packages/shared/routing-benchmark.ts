@@ -261,6 +261,7 @@ export function replayQuota(
   }
   let clock = start;
   let hasAnyCost = false;
+  let missingSelectedCost = false;
   let totalCost = 0;
   const decisions = tasks.map((task) => {
     if (!Number.isSafeInteger(task.at) || task.at < clock || !task.choices.length) {
@@ -287,13 +288,15 @@ export function replayQuota(
     });
     const eligible = candidates.filter((candidate) => candidate.headroom >= 0);
     if (policy === "headroom" && eligible.length > 1) {
-      const anyEligibleCost = eligible.some((candidate) => candidate.choice.cost !== undefined);
-      const maxCost = anyEligibleCost ? Math.max(...eligible.map((candidate) => candidate.choice.cost ?? 0)) : 0;
+      // Apply cost-penalty ranking only when every eligible candidate in the round has an explicit cost;
+      // otherwise rank purely by headroom so unpriced candidates never receive a spurious zero-cost bonus.
+      const allEligiblePriced = eligible.every((candidate) => candidate.choice.cost !== undefined);
+      const maxCost = allEligiblePriced ? Math.max(...eligible.map((candidate) => candidate.choice.cost!)) : 0;
       const scored = eligible.map((candidate) => ({
         candidate,
         effectiveScore:
-          anyEligibleCost && maxCost > 0
-            ? candidate.headroom - costPenaltyWeight * ((candidate.choice.cost ?? 0) / maxCost)
+          allEligiblePriced && maxCost > 0
+            ? candidate.headroom - costPenaltyWeight * (candidate.choice.cost! / maxCost)
             : candidate.headroom,
       }));
       scored.sort((a, b) => b.effectiveScore - a.effectiveScore);
@@ -302,13 +305,18 @@ export function replayQuota(
     const match = eligible[0];
     if (!match) return null;
     for (const w of match.pool) w.remaining -= match.choice.units;
-    totalCost += match.choice.cost ?? 0;
+    // Total cost is reported only when every executed decision has a defined cost; missing cost stays unknown (null).
+    if (match.choice.cost === undefined) {
+      missingSelectedCost = true;
+    } else {
+      totalCost += match.choice.cost;
+    }
     return match.choice.model;
   });
   return {
     decisions,
     blocked: decisions.filter((model) => model === null).length,
-    totalCost: hasAnyCost ? totalCost : null,
+    totalCost: hasAnyCost && !missingSelectedCost ? totalCost : null,
     windows,
   };
 }

@@ -8,10 +8,11 @@ import type {
   ModelTier,
   ModelTierProfile,
   TaskDifficulty,
+  TaskDifficultyProbs,
   TurnExecutionPolicy,
 } from "./policy-schema.ts";
 
-export type TaskDifficultyProbs = Partial<Record<TaskDifficulty, number>>;
+export type { TaskDifficultyProbs };
 
 export interface PolicyEvaluationInput {
   policy?: HarnessPolicyBundle;

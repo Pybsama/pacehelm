@@ -1177,4 +1177,58 @@ describe("pacegate-cloud Worker", () => {
     expect(body.recommendedPolicy?.autoRoute?.difficulty).toBe("complex");
     expect(body.recommendedPolicy?.effortOverride).toBe("medium");
   });
+
+  it("forwards deterministic nowMs to loadActivePolicy in both capability endpoints (P2-2)", async () => {
+    let currentNow = FIXED_NOW_MS;
+    const worker = createPaceGateCloudWorker({ enableLegacySystemOne: true, now: () => currentNow });
+    const kv = mockKvStore({
+      "harness:policy:active:v1": JSON.stringify({
+        ...DEFAULT_HARNESS_POLICY,
+        version: "2026.12.20-cap-v1",
+      }),
+    });
+    const env = withAuthEnv({ HARNESS_POLICY_KV: kv });
+
+    const callCaps = async (pathname: "/v1/harness/capabilities" | "/v1/decider/capabilities") => {
+      const res = await worker.fetch(
+        new Request(`https://internal${pathname}`, {
+          headers: await signedHeaders("GET", pathname, "usr_cap", "pro", undefined, currentNow),
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      return (await res.json()) as { policyVersion?: string };
+    };
+
+    expect((await callCaps("/v1/harness/capabilities")).policyVersion).toBe("2026.12.20-cap-v1");
+    expect(kv.getCalls).toHaveLength(1);
+
+    await kv.put(
+      "harness:policy:active:v1",
+      JSON.stringify({ ...DEFAULT_HARNESS_POLICY, version: "2026.12.20-cap-v2" }),
+    );
+    currentNow = FIXED_NOW_MS + 30_000;
+    expect((await callCaps("/v1/harness/capabilities")).policyVersion).toBe("2026.12.20-cap-v1");
+    expect(kv.getCalls).toHaveLength(1);
+
+    currentNow = FIXED_NOW_MS + 61_000;
+    expect((await callCaps("/v1/harness/capabilities")).policyVersion).toBe("2026.12.20-cap-v2");
+    expect(kv.getCalls).toHaveLength(2);
+
+    await kv.put(
+      "harness:policy:active:v1",
+      JSON.stringify({ ...DEFAULT_HARNESS_POLICY, version: "2026.12.20-cap-v3" }),
+    );
+    currentNow = FIXED_NOW_MS + 62_000;
+    await callCaps("/v1/decider/capabilities");
+    expect(kv.getCalls).toHaveLength(2);
+
+    currentNow = FIXED_NOW_MS + 122_000;
+    await callCaps("/v1/decider/capabilities");
+    expect(kv.getCalls).toHaveLength(3);
+
+    currentNow = FIXED_NOW_MS + 123_000;
+    expect((await callCaps("/v1/harness/capabilities")).policyVersion).toBe("2026.12.20-cap-v3");
+    expect(kv.getCalls).toHaveLength(3);
+  });
 });

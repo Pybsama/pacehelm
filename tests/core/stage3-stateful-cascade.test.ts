@@ -9,6 +9,8 @@ import {
   SessionLifecycleEngine,
   SessionLifecycleJudgeClient,
   SessionLifecycleStore,
+  type BriefExchange,
+  type LocalDeciderAnswer,
 } from "../../packages/core/index.ts";
 import { captureWorkspaceBaseline } from "../../packages/core/verification-engine.ts";
 import {
@@ -65,6 +67,10 @@ function makeCascadeEngineHarness(options?: {
   runtime?: Partial<HarnessThreadRuntimeContext>;
   workspaceDir?: string;
   verificationTier?: "checkpoint" | "full_signoff";
+  taskDifficulty?: NonNullable<NonNullable<LocalDeciderAnswer["answers"]>["taskDifficulty"]>;
+  recentExchanges?: BriefExchange[];
+  workerIdPrefix?: string;
+  offlineGateway?: boolean;
   filterCascadeCandidates?: (input: {
     botId: string;
     threadId: string;
@@ -97,8 +103,8 @@ function makeCascadeEngineHarness(options?: {
   let workerCounter = 0;
 
   const judge = new SessionLifecycleJudgeClient({
-    gatewayBaseUrl: () => "https://edge.example.com/v1",
-    gatewayToken: () => "tok-secret-123456",
+    gatewayBaseUrl: () => (options?.offlineGateway ? null : "https://edge.example.com/v1"),
+    gatewayToken: () => (options?.offlineGateway ? null : "tok-secret-123456"),
     defaultPolicy: options?.policy ?? makeStage3Policy({}, { checkpointMaxAutoFixRounds: 0, fullSignoffMaxAutoFixRounds: 0 }),
     localDecide: async ({ phase }) => {
       if (phase === "direct") {
@@ -109,7 +115,7 @@ function makeCascadeEngineHarness(options?: {
             intentClarity: { choice: "clear_actionable", pTop: 0.95 },
             topicShift: { p: 0.05 },
             needsIsolatedExec: { p: 0.95 },
-            taskDifficulty: { choice: "complex", pTop: 0.9 },
+            taskDifficulty: options?.taskDifficulty ?? { choice: "complex", pTop: 0.9 },
             executionKind: { choice: "workspace_build", pTop: 0.9 },
             ...(options?.verificationTier
               ? { verificationTier: { choice: options.verificationTier, pTop: 0.9 } }
@@ -119,34 +125,36 @@ function makeCascadeEngineHarness(options?: {
       }
       return null;
     },
-    fetchImpl: vi.fn<typeof fetch>(async (url, init) => {
-      const target = String(url);
-      if (target.endsWith("/harness/capabilities")) {
-        return new Response(
-          JSON.stringify({
-            available: true,
-            provider: "workersai",
-            model: "m",
-            policyVersion: "v1",
-            seams: ["sessionLifecycle"],
-            limits: { maxStateBytes: 24_000, maxBodyBytes: 65_536 },
-            features: {
-              taskDifficultySignal: true,
-              hotPolicyKv: true,
-              telemetry: true,
-              verificationTier: true,
-              statefulCascade: true,
-            },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      if (target.endsWith("/harness/telemetry")) {
-        sentTelemetry.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-        return new Response(JSON.stringify({ ok: true }), { status: 202 });
-      }
-      return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
-    }),
+    fetchImpl: options?.offlineGateway
+      ? undefined
+      : vi.fn<typeof fetch>(async (url, init) => {
+          const target = String(url);
+          if (target.endsWith("/harness/capabilities")) {
+            return new Response(
+              JSON.stringify({
+                available: true,
+                provider: "workersai",
+                model: "m",
+                policyVersion: "v1",
+                seams: ["sessionLifecycle"],
+                limits: { maxStateBytes: 24_000, maxBodyBytes: 65_536 },
+                features: {
+                  taskDifficultySignal: true,
+                  hotPolicyKv: true,
+                  telemetry: true,
+                  verificationTier: true,
+                  statefulCascade: true,
+                },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (target.endsWith("/harness/telemetry")) {
+            sentTelemetry.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return new Response(JSON.stringify({ ok: true }), { status: 202 });
+          }
+          return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+        }),
   });
 
   const runtime: HarnessThreadRuntimeContext = {
@@ -163,7 +171,7 @@ function makeCascadeEngineHarness(options?: {
   const engine = new SessionLifecycleEngine({
     store,
     judge,
-    getRecentExchanges: () => [],
+    getRecentExchanges: () => options?.recentExchanges ?? [],
     getContextUsagePct: () => ({ pct: runtime.contextPct, instanceId: runtime.instanceId }),
     getThreadRuntime: () => runtime,
     hasWorkspaceDiff: () => false,
@@ -177,7 +185,7 @@ function makeCascadeEngineHarness(options?: {
         return options.spawnEphemeralWorker(input);
       }
       workerCounter += 1;
-      const workerId = `w-${workerCounter}`;
+      const workerId = `${options?.workerIdPrefix ?? "w"}-${workerCounter}`;
       input.onWorkerCreated?.(workerId);
       spawned.push({ mainThreadId: input.mainThreadId, brief: input.brief, policy: input.policy, workerId });
       return { workerThreadId: workerId };
@@ -203,6 +211,26 @@ function makeCascadeEngineHarness(options?: {
     deletedWorkers,
     interruptedWorkers,
   };
+}
+
+const PRIOR_CONTEXT_EXCHANGES: BriefExchange[] = [
+  { role: "user", text: "prior context" },
+  { role: "assistant", text: "ready" },
+];
+
+async function failWorkerWithBrokenSyntax(
+  harness: ReturnType<typeof makeCascadeEngineHarness>,
+  fileName: string,
+  workerThreadId: string,
+): Promise<void> {
+  writeFileSync(join(harness.workspaceDir, fileName), "const broken = ;\n");
+  await harness.engine.afterTurn({
+    botId: "b1",
+    threadId: workerThreadId,
+    ok: true,
+    stopped: false,
+    replyText: `Created \`${fileName}\`.`,
+  });
 }
 
 describe("Stage 3 Stateful Cascade core, handoff, telemetry & eval guards", () => {
@@ -1137,93 +1165,146 @@ describe("Stage 3 Stateful Cascade core, handoff, telemetry & eval guards", () =
   });
 
   it("jointly calibrates borderline deep_reasoning: spawns Worker 1 as complex/balanced and promotes cascaded Worker 2 to deep_reasoning/flagship", async () => {
-    const dataDir = tempDirs.makeTempDir();
-    const workspaceDir = tempDirs.makeTempDir();
-    const store = new SessionLifecycleStore(dataDir);
-    let workerCounter = 0;
-    const judge = new SessionLifecycleJudgeClient({
-      gatewayBaseUrl: () => null,
-      gatewayToken: () => null,
-      defaultPolicy: makeStage3Policy({}, { checkpointMaxAutoFixRounds: 0, fullSignoffMaxAutoFixRounds: 0 }),
-      localDecide: async () => ({
-        ok: true,
-        provider: "local",
-        answers: {
-          intentClarity: { choice: "clear_actionable", pTop: 0.95 },
-          topicShift: { p: 0.05 },
-          needsIsolatedExec: { p: 0.95 },
-          taskDifficulty: {
-            choice: "deep_reasoning",
-            pTop: 0.52,
-            probabilities: { complex: 0.38, deep_reasoning: 0.52 },
-          },
-          executionKind: { choice: "workspace_build", pTop: 0.9 },
-          verificationTier: { choice: "checkpoint", pTop: 0.9 },
-        },
-      }),
-    });
-    const runtime: HarnessThreadRuntimeContext = {
-      driverKind: "codex",
-      instanceId: "inst-openai-main",
-      model: "gpt-4.1",
-      place: "local",
-      contextPct: 25,
-      offeredEffortLevels: ["low", "medium", "high", "xhigh"],
-      catalogModels: SAMPLE_CATALOG,
-    };
-    const engine = new SessionLifecycleEngine({
-      store,
-      judge,
-      getRecentExchanges: () => [
-        { role: "user", text: "prior context" },
-        { role: "assistant", text: "ready" },
-      ],
-      getContextUsagePct: () => ({ pct: runtime.contextPct, instanceId: runtime.instanceId }),
-      getThreadRuntime: () => runtime,
-      hasWorkspaceDiff: () => false,
-      getWorkspaceDir: () => workspaceDir,
-      startFresh: () => null,
-      spawnEphemeralWorker: async (input) => {
-        workerCounter += 1;
-        const workerId = `w-cal-${workerCounter}`;
-        input.onWorkerCreated?.(workerId);
-        return { workerThreadId: workerId };
+    const h = makeCascadeEngineHarness({
+      offlineGateway: true,
+      verificationTier: "checkpoint",
+      workerIdPrefix: "w-cal",
+      recentExchanges: PRIOR_CONTEXT_EXCHANGES,
+      taskDifficulty: {
+        choice: "deep_reasoning",
+        pTop: 0.52,
+        probabilities: { complex: 0.38, deep_reasoning: 0.52 },
       },
-      sendToWorker: async () => false,
-      deleteWorkerTask: () => {},
-      appendMainNotice: () => {},
-      scheduleWarmCompact: () => {},
-      interruptWorker: async () => {},
-      replayWithPriorContext: async () => {},
-      broadcastState: () => {},
     });
 
-    const start = await engine.beforeUserTurn({
+    const start = await h.engine.beforeUserTurn({
       botId: "b1",
       threadId: "th-cal",
       text: "Create app.js and verify syntax",
     });
     expect(start.kind).toBe("handled_by_worker");
-    expect(start.decision?.taskDifficulty).toBe("complex");
-    expect(start.decision?.verificationTier).toBe("checkpoint");
-    expect(store.getThread("th-cal").isolatedTask?.taskDifficulty).toBe("complex");
-    expect(store.getThread("th-cal").isolatedTask?.routeModel).toBe("gpt-4.1");
-
-    writeFileSync(join(workspaceDir, "app.js"), "const broken = ;\n");
-    await engine.afterTurn({
-      botId: "b1",
-      threadId: "w-cal-1",
-      ok: true,
-      stopped: false,
-      replyText: "Created `app.js`.",
+    expect(start.decision).toMatchObject({ taskDifficulty: "complex", verificationTier: "checkpoint" });
+    expect(h.store.getThread("th-cal").isolatedTask).toMatchObject({
+      taskDifficulty: "complex",
+      routeModel: "gpt-4.1",
     });
 
-    const escalatedSnap = store.getThread("th-cal");
-    expect(escalatedSnap.isolatedTask?.workerThreadId).toBe("w-cal-2");
-    expect(escalatedSnap.isolatedTask?.routeModel).toBe("gpt-5");
-    expect(escalatedSnap.isolatedTask?.routeTier).toBe("flagship");
-    expect(escalatedSnap.isolatedTask?.taskDifficulty).toBe("deep_reasoning");
-    expect(escalatedSnap.lastDecision?.action).toBe("cascade_escalate");
-    expect(escalatedSnap.lastDecision?.taskDifficulty).toBe("deep_reasoning");
+    await failWorkerWithBrokenSyntax(h, "app.js", "w-cal-1");
+    expect(h.store.getThread("th-cal")).toMatchObject({
+      isolatedTask: {
+        workerThreadId: "w-cal-2",
+        routeModel: "gpt-5",
+        routeTier: "flagship",
+        taskDifficulty: "deep_reasoning",
+      },
+      lastDecision: { action: "cascade_escalate", taskDifficulty: "deep_reasoning" },
+    });
+  });
+
+  it("preserves difficultyProbs across verifying/rework into cascade escalation and stays backward compatible with legacy cards (P2-1)", async () => {
+    const basePolicy = makeStage3Policy({}, { checkpointMaxAutoFixRounds: 0, fullSignoffMaxAutoFixRounds: 0 });
+    const stricterPolicy: HarnessPolicyBundle = {
+      ...basePolicy,
+      thresholds: { ...basePolicy.thresholds, difficultyMinConfidence: 0.65 },
+      difficultyRules: basePolicy.difficultyRules.map((rule) => {
+        if (rule.difficulty === "complex") return { ...rule, minConfidence: 0.65 };
+        if (rule.difficulty === "deep_reasoning") return { ...rule, minConfidence: 0.7 };
+        return rule;
+      }),
+    };
+    const probs = { standard: 0.2, complex: 0.45, deep_reasoning: 0.35 };
+    const selectorBase = {
+      policy: stricterPolicy,
+      driverKind: "codex" as const,
+      instanceId: "inst-openai-main",
+      currentModel: "gpt-4.1",
+      difficulty: "complex" as const,
+      difficultyP: 0.45,
+      catalogModels: SAMPLE_CATALOG,
+    };
+
+    // Contrast: without difficultyProbs, top-p 0.45 < 0.65 degrades complex -> standard -> promotes only to complex.
+    expect(selectCascadeEscalationPolicy(selectorBase)?.policy.autoRoute?.difficulty).toBe("complex");
+    expect(selectCascadeEscalationPolicy({ ...selectorBase, difficultyProbs: probs })?.policy.autoRoute?.difficulty).toBe(
+      "deep_reasoning",
+    );
+
+    const h = makeCascadeEngineHarness({
+      offlineGateway: true,
+      policy: stricterPolicy,
+      verificationTier: "checkpoint",
+      workerIdPrefix: "w-probs",
+      recentExchanges: PRIOR_CONTEXT_EXCHANGES,
+      taskDifficulty: { choice: "complex", pTop: 0.45, probabilities: probs },
+    });
+
+    const start = await h.engine.beforeUserTurn({
+      botId: "b1",
+      threadId: "th-probs",
+      text: "Create module.js and verify syntax",
+    });
+    expect(start.kind).toBe("handled_by_worker");
+    expect(start.decision).toMatchObject({
+      taskDifficulty: "complex",
+      taskDifficultyP: 0.45,
+      taskDifficultyProbs: probs,
+    });
+    expect(h.store.getThread("th-probs").isolatedTask).toMatchObject({
+      taskDifficulty: "complex",
+      taskDifficultyP: 0.45,
+      taskDifficultyProbs: probs,
+      routeModel: "gpt-4.1",
+    });
+
+    await failWorkerWithBrokenSyntax(h, "module.js", "w-probs-1");
+    expect(h.store.getThread("th-probs")).toMatchObject({
+      isolatedTask: {
+        workerThreadId: "w-probs-2",
+        routeModel: "gpt-5",
+        routeTier: "flagship",
+        taskDifficulty: "deep_reasoning",
+        taskDifficultyP: 0.45,
+        taskDifficultyProbs: probs,
+      },
+      lastDecision: {
+        action: "cascade_escalate",
+        taskDifficulty: "deep_reasoning",
+        taskDifficultyProbs: probs,
+      },
+    });
+
+    // Backward compatibility: legacy isolatedTask without taskDifficultyP/taskDifficultyProbs still escalates.
+    h.store.patchThread("th-legacy", {
+      phase: "executing_isolated",
+      isolatedTask: {
+        mainThreadId: "th-legacy",
+        workerThreadId: "w-legacy-1",
+        brief: "Create legacy.js",
+        status: "running",
+        recentSteps: [],
+        verificationTier: "checkpoint",
+        verificationRound: 0,
+        routeModel: "gpt-4.1",
+        routeTier: "balanced",
+        taskDifficulty: "complex",
+        updatedAt: 100,
+      },
+      lastDecision: {
+        at: 100,
+        layer: "layer0",
+        provider: "local",
+        latencyMs: 0,
+        intentClarity: "clear_actionable",
+        clarityP: 0.9,
+        topicShiftP: 0,
+        taskDifficulty: "complex",
+        action: "spawn_isolated",
+      },
+    });
+    await failWorkerWithBrokenSyntax(h, "legacy.js", "w-legacy-1");
+    expect(h.store.getThread("th-legacy")).toMatchObject({
+      isolatedTask: { routeModel: "gpt-5", routeTier: "flagship" },
+      lastDecision: { action: "cascade_escalate" },
+    });
   });
 });

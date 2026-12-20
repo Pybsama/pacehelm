@@ -185,3 +185,129 @@ it("applies cost penalty inside headroom policy without blocking quota-feasible 
   ).toThrow(RangeError);
   expect(() => replayQuota(0, ample, [], "headroom", { costPenaltyWeight: -1 })).toThrow(RangeError);
 });
+
+it("gates headroom cost penalty on all eligible candidates being priced and returns null totalCost when selected cost is missing (P2-4)", () => {
+  const equalWindows = [
+    { pool: "a", capacity: 10, remaining: 10, periodMs: 10, resetsAt: 10 },
+    { pool: "b", capacity: 10, remaining: 10, periodMs: 10, resetsAt: 10 },
+  ];
+
+  // Equal headroom [priced, unpriced] -> input order tie-break picks priced (no spurious zero-cost bonus for unpriced).
+  const pricedFirst = replayQuota(
+    0,
+    equalWindows,
+    [
+      {
+        at: 0,
+        choices: [
+          { model: "priced", pool: "a", units: 1, cost: 5 },
+          { model: "unpriced", pool: "b", units: 1 },
+        ],
+      },
+    ],
+    "headroom",
+    { costPenaltyWeight: 0.25 },
+  );
+  expect(pricedFirst.decisions).toEqual(["priced"]);
+  expect(pricedFirst.totalCost).toBe(5);
+
+  // Equal headroom [unpriced, priced] -> input order tie-break picks unpriced; totalCost stays null (not 0).
+  const unpricedFirst = replayQuota(
+    0,
+    equalWindows,
+    [
+      {
+        at: 0,
+        choices: [
+          { model: "unpriced", pool: "a", units: 1 },
+          { model: "priced", pool: "b", units: 1, cost: 5 },
+        ],
+      },
+    ],
+    "headroom",
+    { costPenaltyWeight: 0.25 },
+  );
+  expect(unpricedFirst.decisions).toEqual(["unpriced"]);
+  expect(unpricedFirst.totalCost).toBeNull();
+
+  // Higher-headroom unpriced beats lower-headroom priced purely by headroom.
+  const unpricedMoreHeadroom = replayQuota(
+    0,
+    [
+      { pool: "a", capacity: 10, remaining: 6, periodMs: 10, resetsAt: 10 },
+      { pool: "b", capacity: 10, remaining: 9, periodMs: 10, resetsAt: 10 },
+    ],
+    [
+      {
+        at: 0,
+        choices: [
+          { model: "priced", pool: "a", units: 1, cost: 5 },
+          { model: "unpriced", pool: "b", units: 1 },
+        ],
+      },
+    ],
+    "headroom",
+    { costPenaltyWeight: 0.25 },
+  );
+  expect(unpricedMoreHeadroom.decisions).toEqual(["unpriced"]);
+  expect(unpricedMoreHeadroom.totalCost).toBeNull();
+
+  // Higher-headroom priced beats lower-headroom unpriced purely by headroom.
+  const pricedMoreHeadroom = replayQuota(
+    0,
+    [
+      { pool: "a", capacity: 10, remaining: 9, periodMs: 10, resetsAt: 10 },
+      { pool: "b", capacity: 10, remaining: 6, periodMs: 10, resetsAt: 10 },
+    ],
+    [
+      {
+        at: 0,
+        choices: [
+          { model: "unpriced", pool: "b", units: 1 },
+          { model: "priced", pool: "a", units: 1, cost: 5 },
+        ],
+      },
+    ],
+    "headroom",
+    { costPenaltyWeight: 0.25 },
+  );
+  expect(pricedMoreHeadroom.decisions).toEqual(["priced"]);
+  expect(pricedMoreHeadroom.totalCost).toBe(5);
+
+  // Multi-task replay mixing priced selection and unpriced selection -> totalCost is null.
+  const mixedTasks = replayQuota(
+    0,
+    equalWindows,
+    [
+      { at: 0, choices: [{ model: "priced", pool: "a", units: 1, cost: 5 }] },
+      { at: 1, choices: [{ model: "unpriced", pool: "b", units: 1 }] },
+    ],
+    "headroom",
+  );
+  expect(mixedTasks.decisions).toEqual(["priced", "unpriced"]);
+  expect(mixedTasks.totalCost).toBeNull();
+
+  // Ineligible unpriced candidate does not suppress cost penalty among eligible priced candidates.
+  const ineligibleUnpriced = replayQuota(
+    0,
+    [
+      { pool: "empty", capacity: 10, remaining: 0, periodMs: 10, resetsAt: 10 },
+      { pool: "pricey", capacity: 10, remaining: 10, periodMs: 10, resetsAt: 10 },
+      { pool: "cheap", capacity: 10, remaining: 10, periodMs: 10, resetsAt: 10 },
+    ],
+    [
+      {
+        at: 0,
+        choices: [
+          { model: "unpriced-exhausted", pool: "empty", units: 1 },
+          { model: "pricey", pool: "pricey", units: 1, cost: 5 },
+          { model: "cheap", pool: "cheap", units: 1, cost: 1 },
+        ],
+      },
+    ],
+    "headroom",
+    { costPenaltyWeight: 0.25 },
+  );
+  expect(ineligibleUnpriced.decisions).toEqual(["cheap"]);
+  expect(ineligibleUnpriced.totalCost).toBe(1);
+});

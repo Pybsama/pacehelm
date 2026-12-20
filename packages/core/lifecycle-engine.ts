@@ -652,6 +652,7 @@ export class SessionLifecycleEngine {
       needsIsolatedExecP: judged.needsIsolatedExecP,
       taskDifficulty: effectiveDifficulty,
       taskDifficultyP: judged.taskDifficultyP,
+      ...(judged.taskDifficultyProbs ? { taskDifficultyProbs: { ...judged.taskDifficultyProbs } } : {}),
       ...(judged.executionKind !== undefined ? { executionKind: judged.executionKind } : {}),
       ...(judged.executionKindP !== undefined ? { executionKindP: judged.executionKindP } : {}),
       ...(resolvedTier !== undefined ? { verificationTier: resolvedTier } : {}),
@@ -898,6 +899,8 @@ export class SessionLifecycleEngine {
       ...(routeTier ? { routeTier } : {}),
       ...(routeInstanceId ? { routeInstanceId } : {}),
       ...(effectiveDifficulty ? { taskDifficulty: effectiveDifficulty } : {}),
+      ...(decision.taskDifficultyP !== undefined ? { taskDifficultyP: decision.taskDifficultyP } : {}),
+      ...(decision.taskDifficultyProbs ? { taskDifficultyProbs: { ...decision.taskDifficultyProbs } } : {}),
       updatedAt: params.now,
     };
     this.deps.store.patchThread(threadId, {
@@ -1518,13 +1521,18 @@ export class SessionLifecycleEngine {
     });
     if (catalogRes.aborted) return { aborted: true };
 
+    const difficulty = preCascadeCard.taskDifficulty ?? preCascadeSnap.lastDecision?.taskDifficulty;
+    const difficultyP = preCascadeCard.taskDifficultyP ?? preCascadeSnap.lastDecision?.taskDifficultyP;
+    const difficultyProbs = preCascadeCard.taskDifficultyProbs ?? preCascadeSnap.lastDecision?.taskDifficultyProbs;
+
     const escalation = selectCascadeEscalationPolicy({
       policy: activePolicy,
       driverKind: runtime.driverKind,
       instanceId: workerInstanceId,
       currentModel: workerModel,
-      difficulty: preCascadeCard.taskDifficulty ?? preCascadeSnap.lastDecision?.taskDifficulty,
-      difficultyP: preCascadeSnap.lastDecision?.taskDifficultyP,
+      difficulty,
+      difficultyP,
+      ...(difficultyProbs ? { difficultyProbs } : {}),
       pinnedEffort: runtime.pinnedEffort ?? Boolean(runtime.effort || runtime.variant),
       pinnedModel: false,
       contextTokens: runtime.contextTokens,
@@ -1679,6 +1687,13 @@ export class SessionLifecycleEngine {
       params.autoRoute?.difficulty ??
       params.preCascadeCard.taskDifficulty ??
       params.preCascadeSnap.lastDecision?.taskDifficulty;
+    const difficultyP =
+      params.preCascadeCard.taskDifficultyP ??
+      params.preCascadeSnap.lastDecision?.taskDifficultyP ??
+      params.autoRoute?.difficultyP;
+    const difficultyProbs =
+      params.preCascadeCard.taskDifficultyProbs ??
+      params.preCascadeSnap.lastDecision?.taskDifficultyProbs;
     const executionKind = params.preCascadeCard.executionKind ?? params.preCascadeSnap.lastDecision?.executionKind;
     return {
       at: params.cascadeNow,
@@ -1689,6 +1704,8 @@ export class SessionLifecycleEngine {
       clarityP: 1,
       topicShiftP: 0,
       ...(difficulty ? { taskDifficulty: difficulty } : {}),
+      ...(difficultyP !== undefined ? { taskDifficultyP: difficultyP } : {}),
+      ...(difficultyProbs ? { taskDifficultyProbs: { ...difficultyProbs } } : {}),
       ...(executionKind ? { executionKind } : {}),
       verificationTier: params.tier,
       autoRoute: params.autoRoute,

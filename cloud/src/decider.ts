@@ -435,10 +435,11 @@ export async function handleCapabilities(
   env: Env,
   includeHarnessFields: boolean,
   options?: DeciderResolutionOptions,
+  nowMs = Date.now(),
 ): Promise<Response> {
   const primary = resolveDeciderBackends(env, options)[0];
   const kv = (env as unknown as { HARNESS_POLICY_KV?: KVNamespace }).HARNESS_POLICY_KV;
-  const policy = await loadActivePolicy(kv, Date.now(), options?.defaultPolicy ?? DEFAULT_HARNESS_POLICY);
+  const policy = await loadActivePolicy(kv, nowMs, options?.defaultPolicy ?? DEFAULT_HARNESS_POLICY);
   const defaultProvider = options?.fallbackProvider ?? "edge";
   const defaultModel = options?.fallbackModel ?? WORKERS_AI_DEFAULT_MODEL;
 
