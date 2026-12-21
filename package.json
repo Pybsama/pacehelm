@@ -1,6 +1,6 @@
 {
   "name": "@pacehelm/core",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Cache-safe session lifecycle control plane, adaptive verification loop, and dual-axis compute router for stateful AI agents.",
   "license": "Apache-2.0",
   "type": "module",

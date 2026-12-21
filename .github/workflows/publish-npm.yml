@@ -25,8 +25,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
       - name: Verify tag matches package.json version
+        id: version
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
@@ -36,19 +37,36 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.name !== "@pacehelm/core") {
+              console.error(`Expected package.json name "@pacehelm/core", got ${JSON.stringify(pkg.name)}`);
+              process.exit(1);
+            }
             const version = String(pkg.version || "");
-            const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-            if (!semverRe.test(version)) {
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+            const match = semverRe.exec(version);
+            if (!match) {
               console.error(`Invalid package.json version: ${version}`);
               process.exit(1);
             }
+            const prerelease = match[4] || "";
+            if (prerelease && prerelease.split(".").some((id) => /^0\d+$/.test(id))) {
+              console.error(`Invalid prerelease numeric identifier with leading zero: ${version}`);
+              process.exit(1);
+            }
+            const allowedTags = new Set(["alpha", "beta", "rc", "next", "canary", "dev", "preview", "stage"]);
+            const firstId = prerelease ? prerelease.split(".")[0].toLowerCase() : "";
+            const distTag = prerelease ? (allowedTags.has(firstId) ? firstId : "next") : "latest";
             const expectedTag = `v${version}`;
             const eventName = process.env.EVENT_NAME || "";
             const refType = process.env.REF_TYPE || "";
             const refName = process.env.REF_NAME || "";
             const dryRun = process.env.DRY_RUN || "";
-            if (eventName === "push" && refName !== expectedTag) {
-              console.error(`Tag ${refName} does not match package.json version ${expectedTag}`);
+            if (eventName !== "push" && eventName !== "workflow_dispatch") {
+              console.error(`Unsupported event_name: ${eventName}`);
+              process.exit(1);
+            }
+            if (eventName === "push" && (refType !== "tag" || refName !== expectedTag)) {
+              console.error(`Push publish requires tag ${expectedTag} (got ${refType}:${refName})`);
               process.exit(1);
             }
             if (eventName === "workflow_dispatch" && dryRun === "false") {
@@ -57,7 +75,10 @@ jobs:
                 process.exit(1);
               }
             }
-            console.log(`Version check passed: ${expectedTag} (${eventName}, ref=${refType}:${refName}, dry_run=${dryRun || "n/a"})`);
+            if (process.env.GITHUB_OUTPUT) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `dist_tag=${distTag}\n`);
+            }
+            console.log(`Version check passed: ${expectedTag} (${eventName}, ref=${refType}:${refName}, dry_run=${dryRun || "n/a"}, dist-tag=${distTag})`);
           '
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
@@ -78,9 +99,17 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
+          DIST_TAG: ${{ steps.version.outputs.dist_tag }}
         run: |
+          case "$DIST_TAG" in
+            latest|alpha|beta|rc|next|canary|dev|preview|stage) ;;
+            *)
+              echo "Invalid dist-tag: $DIST_TAG" >&2
+              exit 1
+              ;;
+          esac
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" != "false" ]; then
-            npm publish --dry-run --access public
+            npm publish --dry-run --access public --tag "$DIST_TAG"
           else
-            npm publish --provenance --access public
+            npm publish --provenance --access public --tag "$DIST_TAG"
           fi
