@@ -70,9 +70,9 @@ async function main(): Promise<void> {
   const { lifecycle, routeHandler } = createPaceHelmHost({
     dataDir,
     adapter,
-    ownEngineJudge: () => ({ lightweight: true, generateText: async () => STUB_JUDGE_JSON }),
+    ownEngineJudge: () => ({ lightweight: true, generateText: () => Promise.resolve(STUB_JUDGE_JSON) }),
     botIdForMainThread: (threadId) => (threadId === THREAD_ID ? BOT_ID : undefined),
-    runTurn: async (_b, _t, text) => ({ id: "msg-1", at: Date.now(), role: "assistant", kind: "text", text }),
+    runTurn: (_b, _t, text) => Promise.resolve({ id: "msg-1", at: Date.now(), role: "assistant", kind: "text", text }),
     readBody,
     json,
     pass: PASS,
@@ -159,7 +159,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
+try {
+  await main();
+} catch (err: unknown) {
   console.error(err);
   process.exitCode = 1;
-});
+}
