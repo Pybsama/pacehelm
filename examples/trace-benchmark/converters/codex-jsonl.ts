@@ -129,21 +129,37 @@ export function convertCodexSessionsToTraceDataset(
   return result.data;
 }
 
-function readFile(file: string): string {
-  try {
-    if (fs.statSync(file).isFile()) return fs.readFileSync(file, "utf8");
-  } catch {
-    // Avoid printing local paths on failure.
+// Work in a dedicated directory. Each component is a plain name. Check the
+// real path as well, since an intermediate directory could be a symlink.
+function inputFile(root: string, relative: string, extension: string): string {
+  const parts = relative.replace(/^\.\//, "").split("/");
+  if (!relative.endsWith(extension) || parts.some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(part))) {
+    throw new Error("Expected a relative " + extension + " path within the input directory.");
   }
-  throw new Error("Expected a readable regular file.");
+  try {
+    const resolved = fs.realpathSync(path.resolve(root, ...parts));
+    if (resolved.startsWith(root + path.sep) && fs.statSync(resolved).isFile()) return resolved;
+  } catch {
+    // Filesystem errors can include identifying paths.
+  }
+  throw new Error("Expected a regular file within the input directory.");
 }
 
-/** Resolve only the files named in a local manifest, relative to that manifest. */
+function readFile(file: string): string {
+  try {
+    return fs.readFileSync(file, { encoding: "utf8", flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+  } catch {
+    throw new Error("Could not read input file.");
+  }
+}
+
+/** Read a manifest below the working directory and JSONL files below its own directory. */
 export function convertCodexManifestFiles(file: string): TraceDataset {
-  const manifest = parseJson(readFile(file), "Invalid manifest JSON.");
+  const manifestFile = inputFile(fs.realpathSync("."), file, ".json");
+  const manifest = parseJson(readFile(manifestFile), "Invalid manifest JSON.");
   const seen = new Set<string>();
   return convertCodexSessionsToTraceDataset(manifest, (input) => {
-    const resolved = path.resolve(path.dirname(file), input);
+    const resolved = inputFile(path.dirname(manifestFile), input, ".jsonl");
     if (seen.has(resolved)) throw new Error("Duplicate input file.");
     seen.add(resolved);
     return readFile(resolved);
@@ -167,8 +183,11 @@ function main(): void {
     process.stdout.write(data);
     return;
   }
+  if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.json$/.test(args.out)) {
+    throw new Error("Output must be a new .json filename in the working directory.");
+  }
   try {
-    fs.writeFileSync(args.out, data, { flag: "wx" });
+    fs.writeFileSync(args.out, data, { flag: "wx", mode: 0o600 });
   } catch {
     throw new Error("Cannot create output. Choose a new writable file.");
   }

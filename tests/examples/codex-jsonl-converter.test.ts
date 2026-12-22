@@ -11,7 +11,7 @@ import {
 import { evaluateTraceDataset, TraceDatasetSchema } from "../../examples/trace-benchmark/schema.ts";
 
 const dir = "examples/trace-benchmark/converters";
-const cli = path.join(dir, "codex-jsonl.ts");
+const cli = path.resolve(dir, "codex-jsonl.ts");
 const fixture = path.join(dir, "sample-synthetic-codex.manifest.json");
 const manifest = JSON.parse(fs.readFileSync(fixture, "utf8"));
 const load = (file: string) => fs.readFileSync(path.join(dir, file), "utf8");
@@ -103,7 +103,7 @@ describe("offline trace conversion", () => {
     const file = path.join(temp, "manifest.json");
     fs.writeFileSync(file, JSON.stringify(manifest));
     fs.writeFileSync(path.resolve(temp, manifest.sessions[0].inputPath), '{"sensitive":private-text}');
-    const result = spawnSync(process.execPath, [cli, "--manifest", file], { encoding: "utf8" });
+    const result = spawnSync(process.execPath, [cli, "--manifest", "manifest.json"], { cwd: temp, encoding: "utf8" });
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("line 1");
@@ -111,16 +111,43 @@ describe("offline trace conversion", () => {
     expect(result.stderr).not.toContain(temp);
   });
 
+  it("rejects inputs outside the working directory or the manifest directory", () => {
+    const cwd = temporaryDir();
+    const subdir = path.join(cwd, "bundle");
+    fs.mkdirSync(subdir);
+    const name = "bundle/manifest.json";
+    const first = manifest.sessions[0];
+    fs.writeFileSync(path.join(cwd, "outside.jsonl"), load(first.inputPath));
+    fs.symlinkSync("../outside.jsonl", path.join(subdir, "alias.jsonl"));
+    for (const inputPath of ["../outside.jsonl", "alias.jsonl"]) {
+      const data = { ...manifest, sessions: [{ ...first, inputPath }] };
+      fs.writeFileSync(path.join(cwd, name), JSON.stringify(data));
+      const result = spawnSync(process.execPath, [cli, "--manifest", name], { cwd, encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("within the input directory");
+      expect(result.stderr).not.toContain(inputPath);
+    }
+    expect(() => convertCodexManifestFiles(path.resolve(fixture))).toThrow(/relative/);
+  });
+
   it("round-trips through the CLI and benchmark without replacing an existing file", () => {
-    const out = path.join(temporaryDir(), "trace.json");
-    const args = [cli, "--manifest", fixture, "--out", out];
-    execFileSync(process.execPath, args);
+    const cwd = temporaryDir();
+    const out = path.join(cwd, "trace.json");
+    fs.writeFileSync(path.join(cwd, "manifest.json"), JSON.stringify(manifest));
+    for (const { inputPath } of manifest.sessions) {
+      fs.writeFileSync(path.join(cwd, inputPath), load(inputPath));
+    }
+    const args = [cli, "--manifest", "manifest.json", "--out", "trace.json"];
+    execFileSync(process.execPath, args, { cwd });
     const dataset = TraceDatasetSchema.parse(JSON.parse(fs.readFileSync(out, "utf8")));
     const json = execFileSync(process.execPath, ["examples/trace-benchmark/run.ts", out, "--json"], { encoding: "utf8" });
     expect(JSON.parse(json)).toEqual(evaluateTraceDataset(dataset));
     expect(JSON.parse(json)).toMatchObject({ isEmpirical: false, sessionCount: 2, turnCount: 5 });
+    const outside = path.join(temporaryDir(), "outside.json");
+    expect(spawnSync(process.execPath, [...args.slice(0, -1), outside], { cwd }).status).toBe(1);
+    expect(fs.existsSync(outside)).toBe(false);
     fs.writeFileSync(out, "preserve me");
-    expect(spawnSync(process.execPath, args).status).toBe(1);
+    expect(spawnSync(process.execPath, args, { cwd }).status).toBe(1);
     expect(fs.readFileSync(out, "utf8")).toBe("preserve me");
   });
 });

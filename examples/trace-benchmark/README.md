@@ -51,7 +51,7 @@ node examples/trace-benchmark/converters/codex-jsonl.ts \
 node examples/trace-benchmark/run.ts sample-codex.trace.json
 ```
 
-Omit `--out` to print JSON. The converter only creates new files. It resolves each session's `inputPath` relative to the manifest and never searches for logs. Review the manifest before running it. Use anonymized IDs and review the output before sharing it.
+Omit `--out` to print JSON. For your own inputs, use a dedicated working directory. Supply a relative `.json` manifest path inside it and a relative `.jsonl` `inputPath` per session below the manifest directory. Use forward slashes and simple filenames containing letters, digits, underscores, dots or hyphens. The converter accepts only a new `.json` filename in the working directory for output. It never searches for logs. Review the manifest before running it. Use anonymized IDs and review the output before sharing it.
 
 Start with the [example manifest](converters/sample-synthetic-codex.manifest.json). Supply the pricing snapshot, model outcomes, difficulty, bucket, and completion flags from your experiment. Each session needs one routing and side-effect annotation per measured response. The converter cannot recover these labels from usage alone. Keep fixtures marked `synthetic`. For measured runs, set `provenance` to `real-trace`, list the providers and describe the collection methodology. The benchmark validates the result, including its checks for secret-like strings.
 
