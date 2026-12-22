@@ -130,24 +130,22 @@ describe("offline trace conversion", () => {
     expect(() => convertCodexManifestFiles(path.resolve(fixture))).toThrow(/relative/);
   });
 
-  it("round-trips through the CLI and benchmark without replacing an existing file", () => {
+  it("round-trips stdout through the benchmark without opening an output path", () => {
     const cwd = temporaryDir();
     const out = path.join(cwd, "trace.json");
     fs.writeFileSync(path.join(cwd, "manifest.json"), JSON.stringify(manifest));
     for (const { inputPath } of manifest.sessions) {
       fs.writeFileSync(path.join(cwd, inputPath), load(inputPath));
     }
-    const args = [cli, "--manifest", "manifest.json", "--out", "trace.json"];
-    execFileSync(process.execPath, args, { cwd });
+    const args = [cli, "--manifest", "manifest.json"];
+    const stdout = execFileSync(process.execPath, args, { cwd, encoding: "utf8" });
+    expect(fs.existsSync(out)).toBe(false);
+    fs.writeFileSync(out, stdout);
     const dataset = TraceDatasetSchema.parse(JSON.parse(fs.readFileSync(out, "utf8")));
     const json = execFileSync(process.execPath, ["examples/trace-benchmark/run.ts", out, "--json"], { encoding: "utf8" });
     expect(JSON.parse(json)).toEqual(evaluateTraceDataset(dataset));
     expect(JSON.parse(json)).toMatchObject({ isEmpirical: false, sessionCount: 2, turnCount: 5 });
-    const outside = path.join(temporaryDir(), "outside.json");
-    expect(spawnSync(process.execPath, [...args.slice(0, -1), outside], { cwd }).status).toBe(1);
-    expect(fs.existsSync(outside)).toBe(false);
-    fs.writeFileSync(out, "preserve me");
-    expect(spawnSync(process.execPath, args, { cwd }).status).toBe(1);
-    expect(fs.readFileSync(out, "utf8")).toBe("preserve me");
+    expect(spawnSync(process.execPath, [...args, "--out", out], { cwd }).status).toBe(1);
+    expect(fs.readFileSync(out, "utf8")).toBe(stdout);
   });
 });

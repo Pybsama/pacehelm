@@ -52,6 +52,37 @@ function parseJson(text: string, message: string): unknown {
   }
 }
 
+function readSnapshot(line: string, error: string): Snapshot | undefined {
+  const event = parseJson(line, error);
+  if (!event || typeof event !== "object" || Array.isArray(event)) throw new Error(error);
+  if (!("type" in event) || event.type !== "event_msg" || !("payload" in event)) return undefined;
+  const p = event.payload;
+  if (!p || typeof p !== "object" || !("type" in p) || p.type !== "token_count") return undefined;
+  if (!("info" in p)) throw new Error(error);
+  if (p.info === null) return undefined;
+
+  const result = snapshot.safeParse(p.info);
+  if (!result.success) throw new Error(error);
+  return result.data;
+}
+
+// A rate-limit refresh can repeat a snapshot. A changed last response with
+// unchanged totals, or a gap between successive snapshots, is ambiguous.
+function isNewResponse(current: Snapshot, previous: Snapshot | undefined, error: string): boolean {
+  const { last_token_usage: last, total_token_usage: total } = current;
+  const prior = previous?.total_token_usage;
+  if (previous && Boolean(total) !== Boolean(prior)) throw new Error(error);
+  if (!total) return true;
+  if (previous && prior && counters.every((key) => total[key] === prior[key])) {
+    if (counters.some((key) => last[key] !== previous.last_token_usage[key])) throw new Error(error);
+    return false;
+  }
+  if (counters.some((key) => (total[key] ?? 0) - (prior?.[key] ?? 0) !== (last[key] ?? 0))) {
+    throw new Error(error);
+  }
+  return true;
+}
+
 /** Extract numerical usage only. Each fresh response counts as one benchmark turn. */
 export function parseCodexRolloutJsonl(text: string) {
   const turns = [];
@@ -60,31 +91,10 @@ export function parseCodexRolloutJsonl(text: string) {
   for (const [i, line] of text.split("\n").entries()) {
     if (!line.trim()) continue;
     const error = `Invalid or inconsistent Codex usage at line ${i + 1}.`;
-    const event = parseJson(line, error);
-    if (!event || typeof event !== "object" || Array.isArray(event)) throw new Error(error);
-    if (!("type" in event) || event.type !== "event_msg" || !("payload" in event)) continue;
-    const p = event.payload;
-    if (!p || typeof p !== "object" || !("type" in p) || p.type !== "token_count") continue;
-    if (!("info" in p)) throw new Error(error);
-    if (p.info === null) continue;
-
-    const result = snapshot.safeParse(p.info);
-    if (!result.success) throw new Error(error);
-    const { last_token_usage: last, total_token_usage: total } = result.data;
-    const prior = previous?.total_token_usage;
-    if (previous && Boolean(total) !== Boolean(prior)) throw new Error(error);
-    if (total) {
-      // A rate-limit refresh may repeat the entire usage snapshot.
-      if (previous && prior && counters.every((key) => total[key] === prior[key])) {
-        const priorLast = previous.last_token_usage;
-        if (counters.some((key) => last[key] !== priorLast[key])) throw new Error(error);
-        continue;
-      }
-      if (counters.some((key) => (total[key] ?? 0) - (prior?.[key] ?? 0) !== (last[key] ?? 0))) {
-        throw new Error(error);
-      }
-    }
-    previous = result.data;
+    const current = readSnapshot(line, error);
+    if (!current || !isNewResponse(current, previous, error)) continue;
+    previous = current;
+    const last = current.last_token_usage;
     tokens += last.input_tokens + last.output_tokens;
     if (!Number.isSafeInteger(tokens)) throw new Error(error);
     turns.push({
@@ -166,12 +176,12 @@ export function convertCodexManifestFiles(file: string): TraceDataset {
   });
 }
 
-const help = "node codex-jsonl.ts --manifest <manifest.json> [--out <new-file.json>]";
+const help = "node codex-jsonl.ts --manifest <manifest.json>";
 function main(): void {
   let args;
   try {
     args = parseArgs({ options: {
-      manifest: { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" },
+      manifest: { type: "string" }, help: { type: "boolean", short: "h" },
     } }).values;
   } catch {
     throw new Error(`Unsupported CLI argument. Usage: ${help}`);
@@ -179,18 +189,7 @@ function main(): void {
   if (args.help) return console.log(help);
   if (!args.manifest) throw new Error(help);
   const data = JSON.stringify(convertCodexManifestFiles(args.manifest), null, 2) + "\n";
-  if (args.out === undefined) {
-    process.stdout.write(data);
-    return;
-  }
-  if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.json$/.test(args.out)) {
-    throw new Error("Output must be a new .json filename in the working directory.");
-  }
-  try {
-    fs.writeFileSync(args.out, data, { flag: "wx", mode: 0o600 });
-  } catch {
-    throw new Error("Cannot create output. Choose a new writable file.");
-  }
+  process.stdout.write(data);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
