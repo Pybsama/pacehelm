@@ -39,3 +39,29 @@ For each turn with `promptTokens`, `stablePrefixTokens`, and `outputTokens`:
 - **Session model attribution (`benchmarkRouting`)**: Attributes each PaceHelm session to its highest escalated model tier (`flagship > balanced > fast`; ties favor worker boundaries over `main_thread`, then later turns) so Axis A+B sessions (`main_thread -> isolated_worker -> main_thread`) are scored accurately.
 
 The harness also passes session summaries directly into PaceHelm's shared `evaluateOptimalThinking()` (`AUC_OAC`, `Score_ut`, `F1_otb`, `gainOverBaseline`) and `benchmarkRouting()` (`Gain@R`, `Gain@B`, `Gap@O`) evaluators.
+
+## Convert a Codex rollout offline
+
+From the repository root, try the synthetic example with Node.js 22.18 or newer.
+
+```sh
+node examples/trace-benchmark/converters/codex-jsonl.ts \
+  --manifest examples/trace-benchmark/converters/sample-synthetic-codex.manifest.json \
+  --out sample-codex.trace.json
+node examples/trace-benchmark/run.ts sample-codex.trace.json
+```
+
+Omit `--out` to print JSON. The converter only creates new files. It resolves each session's `inputPath` relative to the manifest and never searches for logs. Review the manifest before running it. Use anonymized IDs and review the output before sharing it.
+
+Start with the [example manifest](converters/sample-synthetic-codex.manifest.json). Supply the pricing snapshot, model outcomes, difficulty, bucket, and completion flags from your experiment. Each session needs one routing and side-effect annotation per measured response. The converter cannot recover these labels from usage alone. Keep fixtures marked `synthetic`. For measured runs, set `provenance` to `real-trace`, list the providers and describe the collection methodology. The benchmark validates the result, including its checks for secret-like strings.
+
+The converter reads [Codex token usage](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs) from `event_msg` records whose payload type is `token_count`. Only numeric fields from `info.last_token_usage` enter the trace. The input path, raw session ID, prompts, source code and tool output stay out of the result. Text supplied **in the manifest** can appear in the output.
+
+| Codex counter | Trace field | Interpretation |
+| --- | --- | --- |
+| `input_tokens` | `promptTokens` | Includes cached input |
+| `cached_input_tokens` | `stablePrefixTokens` | Observed cache hit, an estimate for other routing policies. Defaults to zero |
+| `output_tokens` | `outputTokens` | Includes reasoning |
+| `reasoning_output_tokens` | `thinkingTokens` | Omitted when unavailable |
+
+Use complete logs. With `total_token_usage`, identical snapshots count once and each increase must agree with the last response. Mixed or inconsistent counters fail conversion. Without cumulative counters every usage event counts, so duplicate snapshots cannot be distinguished from equally sized responses.

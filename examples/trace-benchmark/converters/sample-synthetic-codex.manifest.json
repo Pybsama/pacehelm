@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "name": "pacehelm-synthetic-codex-jsonl-fixture-v1",
+  "provenance": "synthetic",
+  "disclaimer": "SYNTHETIC FIXTURE ONLY — illustrative Codex rollout JSONL usage logs for offline converter verification. Do NOT cite these figures as empirical multi-provider benchmark data or production savings.",
+  "models": [
+    {
+      "id": "fast-tier",
+      "provider": "synthetic",
+      "tier": "fast",
+      "inputUsdPer1M": 0.4,
+      "cachedInputUsdPer1M": 0.04,
+      "outputUsdPer1M": 1.6
+    },
+    {
+      "id": "balanced-tier",
+      "provider": "synthetic",
+      "tier": "balanced",
+      "inputUsdPer1M": 3.0,
+      "cachedInputUsdPer1M": 0.3,
+      "outputUsdPer1M": 15.0
+    },
+    {
+      "id": "flagship-tier",
+      "provider": "synthetic",
+      "tier": "flagship",
+      "inputUsdPer1M": 15.0,
+      "cachedInputUsdPer1M": 1.5,
+      "outputUsdPer1M": 75.0
+    }
+  ],
+  "sessions": [
+    {
+      "id": "syn-codex-01-rename-helper",
+      "inputPath": "./sample-synthetic-codex-01.jsonl",
+      "dataset": "synthetic-codex-coding",
+      "difficulty": "trivial",
+      "bucket": "overthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": {
+        "fast-tier": true,
+        "balanced-tier": true,
+        "flagship-tier": true
+      },
+      "statelessCompleted": true,
+      "pacehelmCompleted": true,
+      "turns": [
+        {
+          "boundary": "main_thread",
+          "hasWorkspaceSideEffect": false,
+          "statelessModelId": "fast-tier",
+          "statelessBlindRetry": false,
+          "pacehelmModelId": "fast-tier"
+        },
+        {
+          "boundary": "main_thread",
+          "hasWorkspaceSideEffect": false,
+          "statelessModelId": "balanced-tier",
+          "statelessBlindRetry": false,
+          "pacehelmModelId": "fast-tier"
+        }
+      ]
+    },
+    {
+      "id": "syn-codex-02-refactor-worker",
+      "inputPath": "./sample-synthetic-codex-02.jsonl",
+      "dataset": "synthetic-codex-coding",
+      "difficulty": "complex",
+      "bucket": "underthinking_check",
+      "flagshipModelId": "flagship-tier",
+      "modelOutcomes": {
+        "fast-tier": false,
+        "balanced-tier": false,
+        "flagship-tier": true
+      },
+      "statelessCompleted": false,
+      "pacehelmCompleted": true,
+      "turns": [
+        {
+          "boundary": "main_thread",
+          "hasWorkspaceSideEffect": false,
+          "statelessModelId": "balanced-tier",
+          "statelessBlindRetry": false,
+          "pacehelmModelId": "balanced-tier"
+        },
+        {
+          "boundary": "isolated_worker",
+          "hasWorkspaceSideEffect": true,
+          "statelessModelId": "flagship-tier",
+          "statelessBlindRetry": true,
+          "pacehelmModelId": "flagship-tier"
+        },
+        {
+          "boundary": "main_thread",
+          "hasWorkspaceSideEffect": false,
+          "statelessModelId": "balanced-tier",
+          "statelessBlindRetry": false,
+          "pacehelmModelId": "balanced-tier"
+        }
+      ]
+    }
+  ]
+}
