@@ -55,6 +55,7 @@ export function createPaceHelmHost<TPass extends symbol>(input: {
     hasWorkspaceDiff: adapter.hasWorkspaceDiff,
     getWorkspaceDir: adapter.getWorkspaceDir,
     isWorkerAlive: adapter.isWorkerAlive,
+    hasWorkerTask: adapter.hasWorkerTask,
     runIndependentAudit: adapter.runIndependentAudit,
     filterCascadeCandidates: adapter.filterCascadeCandidates,
     startFresh: adapter.startFresh,

@@ -86,6 +86,7 @@ export interface SessionLifecycleHostDeps {
   hasWorkspaceDiff: (botId: string, threadId: string) => boolean;
   getWorkspaceDir?: (botId: string, threadId: string) => string | undefined;
   isWorkerAlive?: (botId: string, workerThreadId: string) => boolean;
+  hasWorkerTask?: (botId: string, workerThreadId: string) => boolean;
   runIndependentAudit?: (input: {
     botId: string;
     threadId: string;
@@ -868,6 +869,7 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
     hasWorkspaceDiff: deps.hasWorkspaceDiff,
     getWorkspaceDir: deps.getWorkspaceDir,
     isWorkerAlive: deps.isWorkerAlive,
+    hasWorkerTask: deps.hasWorkerTask,
     runIndependentAudit: deps.runIndependentAudit,
     filterCascadeCandidates: deps.filterCascadeCandidates,
     forbiddenEvalIdPrefixes: deps.forbiddenEvalIdPrefixes,

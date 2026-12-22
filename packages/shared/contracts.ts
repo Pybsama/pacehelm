@@ -403,6 +403,7 @@ export interface HarnessHostAdapter {
   hasWorkspaceDiff(botId: string, threadId: string): boolean;
   getWorkspaceDir?(botId: string, threadId: string): string | undefined;
   isWorkerAlive?(botId: string, workerThreadId: string): boolean;
+  hasWorkerTask?(botId: string, workerThreadId: string): boolean;
   runIndependentAudit?(input: {
     botId: string;
     threadId: string;

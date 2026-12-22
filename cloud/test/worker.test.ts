@@ -1283,6 +1283,61 @@ describe("pacehelm-cloud Worker", () => {
     expect(kv.getCalls).toHaveLength(3);
   });
 
+  it("validates runtime.quotaWindows bounds, array length, and positive periodMs in /v1/harness/decide", async () => {
+    const worker = createPaceHelmCloudWorker({ now: () => FIXED_NOW_MS });
+    const env = withAuthEnv({
+      AI: {
+        run: vi.fn(async () => ({
+          answers: {
+            intentClarity: { choice: "clear_small", probabilities: { clear_small: 0.9 } },
+            topicShift: { noul: 0.05 },
+          },
+        })),
+      },
+      HARNESS_POLICY_KV: mockKvStore(POLICIES_NONE),
+    });
+
+    const callWithQuota = async (quotaWindows: unknown) =>
+      worker.fetch(
+        new Request("https://internal/v1/harness/decide", {
+          method: "POST",
+          headers: await signedHeaders("POST", "/v1/harness/decide", "usr_qw", "pro", {
+            "content-type": "application/json",
+          }),
+          body: JSON.stringify({
+            seam: "sessionLifecycle",
+            phase: "direct",
+            state: { currentMessage: "Check status" },
+            questions: { topicShift: { type: "noul", instructions: "shifted?" } },
+            runtime: {
+              driverKind: "codex",
+              model: "gpt-4.1",
+              quotaWindows,
+            },
+          }),
+        }),
+        env,
+      );
+
+    const validRes = await callWithQuota([
+      { poolId: "sub-1", remainingFraction: 0.4, periodMs: 18_000_000, resetsAtMs: FIXED_NOW_MS + 600_000, reserveFraction: 0.1 },
+      { poolId: "sub-1", remainingFraction: 0.75, periodMs: 604_800_000, resetsAtMs: FIXED_NOW_MS + 300_000_000 },
+    ]);
+    expect(validRes.status).toBe(200);
+
+    const invalidPayloads: unknown[] = [
+      Array.from({ length: 9 }, () => ({ remainingFraction: 0.5 })),
+      [{ remainingFraction: 1.2, periodMs: 18_000_000 }],
+      [{ remainingFraction: -0.1, periodMs: 18_000_000 }],
+      [{ remainingFraction: 0.5, periodMs: 0 }],
+      [{ remainingFraction: 0.5, periodMs: 18_000_000, reserveFraction: 1.5 }],
+    ];
+    for (const invalid of invalidPayloads) {
+      const res = await callWithQuota(invalid);
+      expect(res.status).toBe(400);
+    }
+  });
+
   it("clamps far-future telemetry timestamps, uses server recordedAtMs for DO expiry, and rate-limits /telemetry independently (NEW-P1-2)", async () => {
     const stateDo = mockStateDoNamespace();
     const kv = mockKvStore(POLICIES_NONE);

@@ -12,6 +12,7 @@ import {
   FeatureEvalTrigger,
   formatCooldownDuration,
   formatIsolatedStep,
+  getBotLifecycleEnabled,
   getBotManagedRouting,
   GroupManagedRoutingControl,
   HarnessModelMenuRow,
@@ -1284,5 +1285,26 @@ describe("pacehelm react-ui", () => {
     expect(resolveModelTriggerAutoPrefix({ managedEnabled: false, selectionSource: "harness" })).toBe("Auto");
     expect(resolveModelTriggerAutoPrefix({ managedEnabled: false, selectionSource: "failover" })).toBe("Auto");
     expect(resolveModelTriggerAutoPrefix({ managedEnabled: false, selectionSource: "user" })).toBeUndefined();
+
+    // W2A-P2-5: 404/503 hydration failure with no cached state marks bot unavailable (enabled=false); 200 restores cleanly.
+    configureHarnessUi({
+      api: (async () => {
+        throw new Error("HTTP 404 Not Found");
+      }) as never,
+    });
+    await hydrateBotLifecycleEnabled("bot-legacy-404", "th-legacy-404", true);
+    expect(getBotLifecycleEnabled("bot-legacy-404")).toBe(false);
+
+    configureHarnessUi({
+      api: (async () => ({
+        toggles: { enabled: true },
+        botId: "bot-legacy-404",
+        botEnabled: true,
+        botOverride: null,
+        botStrategy: null,
+      })) as never,
+    });
+    await hydrateBotLifecycleEnabled("bot-legacy-404", "th-legacy-404", true);
+    expect(getBotLifecycleEnabled("bot-legacy-404")).toBe(true);
   });
 });

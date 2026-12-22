@@ -95,6 +95,7 @@ function makeCascadeEngineHarness(options?: {
   }) => Promise<{ workerThreadId: string } | null>;
   sendToWorker?: () => Promise<boolean>;
   isWorkerAlive?: (botId: string, workerThreadId: string) => boolean;
+  hasWorkerTask?: (botId: string, workerThreadId: string) => boolean;
   appendMainNotice?: (
     botId: string,
     threadId: string,
@@ -192,6 +193,7 @@ function makeCascadeEngineHarness(options?: {
     hasWorkspaceDiff: () => false,
     getWorkspaceDir: () => workspaceDir,
     ...(options?.isWorkerAlive ? { isWorkerAlive: options.isWorkerAlive } : {}),
+    ...(options?.hasWorkerTask ? { hasWorkerTask: options.hasWorkerTask } : {}),
     filterCascadeCandidates: options?.filterCascadeCandidates,
     forbiddenEvalIdPrefixes: ["prv_", "cust_"],
     runIndependentAudit: options?.runIndependentAudit,
@@ -1611,5 +1613,34 @@ describe("Stage 3 Stateful Cascade core, handoff, telemetry & eval guards", () =
     });
     expect(mainCtxInFix.kind).toBe("proceed");
     expect(sendToWorkerSpy).not.toHaveBeenCalled();
+
+    // 6. W2A-P2-3: awaitingExternalWork worker whose host task was silently deleted heals cleanly to stopped via hasWorkerTask.
+    let hostTaskExists = true;
+    const hDeleted = makeCascadeEngineHarness({
+      runtime: { model: "gpt-4.1" },
+      isWorkerAlive: () => false,
+      hasWorkerTask: () => hostTaskExists,
+    });
+    const startedDel = await hDeleted.engine.beforeUserTurn({
+      botId: "b1",
+      threadId: "th-del-await",
+      text: "Update report.md after waiting",
+    });
+    expect(startedDel.kind).toBe("handled_by_worker");
+    await hDeleted.engine.afterTurn({
+      botId: "b1",
+      threadId: startedDel.workerThreadId!,
+      ok: false,
+      stopped: false,
+      awaitingExternalWork: true,
+      awaitingExternalReason: "Waiting on peer",
+      replyText: "",
+    });
+    expect(hDeleted.engine.reconcileDeadWorker("b1", "th-del-await").isolatedTask?.status).toBe("running");
+
+    hostTaskExists = false;
+    const healedDeleted = hDeleted.engine.reconcileDeadWorker("b1", "th-del-await");
+    expect(healedDeleted.phase).toBe("awaiting_fix");
+    expect(healedDeleted.isolatedTask?.status).toBe("stopped");
   });
 });

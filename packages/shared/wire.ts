@@ -7,6 +7,7 @@ import {
   type TaskDifficulty,
   TurnExecutionPolicySchema,
 } from "./policy-schema.ts";
+import { RouteQuotaWindowsSchema } from "./route-scoring.ts";
 
 export const HarnessDecideRequestSchema = z.strictObject({
   seam: z.enum(["sessionLifecycle", "turnEffort", "roomRouting", "inboxTriage", "keyCheck"]).default("sessionLifecycle"),
@@ -29,6 +30,7 @@ export const HarnessDecideRequestSchema = z.strictObject({
       offeredVariants: z.array(z.string().min(1).max(64)).max(32).optional(),
       supportsModelVariants: z.boolean().optional(),
       tierHint: z.enum(MODEL_TIERS).optional(),
+      quotaWindows: RouteQuotaWindowsSchema.optional(),
     })
     .optional(),
 });

@@ -16,6 +16,7 @@ const botOverrideMap = new Map<string, boolean | null>();
 const botStrategyMap = new Map<string, RoutingStrategy | null>();
 const botManagedRoutingMap = new Map<string, ManagedRoutingStateView>();
 const botHydrateAttempt = new Map<string, number>();
+const botHydrateUnavailableSet = new Set<string>();
 const botInFlight = new Map<string, Promise<void>>();
 const botSavingSet = new Set<string>();
 const listeners = new Set<() => void>();
@@ -71,6 +72,7 @@ function applyBotStateFields(
   let changed = false;
   if (typeof payload.botEnabled === "boolean") {
     botEnabledMap.set(botId, payload.botEnabled);
+    botHydrateUnavailableSet.delete(botId);
     changed = true;
   }
   if (typeof payload.botOverride === "boolean" || payload.botOverride === null) {
@@ -184,7 +186,9 @@ export function applyLifecycleRuntimeEvent(event: {
 
 export function getBotLifecycleEnabled(botId?: string): boolean {
   if (!botId) return true;
-  return botEnabledMap.get(botId) ?? true;
+  const cached = botEnabledMap.get(botId);
+  if (cached !== undefined) return cached;
+  return !botHydrateUnavailableSet.has(botId);
 }
 
 export function getBotLifecycleOverride(botId?: string): boolean | null {
@@ -218,6 +222,7 @@ export function isBotLifecycleSaving(botId?: string): boolean {
 
 export function setBotLifecycleEnabledLocal(botId: string, enabled: boolean): void {
   if (!botId) return;
+  botHydrateUnavailableSet.delete(botId);
   botEnabledMap.set(botId, enabled);
   botHydrateAttempt.set(botId, Date.now());
   notify();
@@ -231,6 +236,7 @@ export function invalidateLifecycleBotCache(botId?: string): void {
   nextBotCacheEpoch += 1;
   if (botId) {
     botHydrateAttempt.delete(botId);
+    botHydrateUnavailableSet.delete(botId);
     botInFlight.delete(botId);
     botOverrideMap.delete(botId);
     botStrategyMap.delete(botId);
@@ -239,6 +245,7 @@ export function invalidateLifecycleBotCache(botId?: string): void {
     botCacheEpochMap.set(botId, nextBotCacheEpoch);
   } else {
     botHydrateAttempt.clear();
+    botHydrateUnavailableSet.clear();
     botInFlight.clear();
     botOverrideMap.clear();
     botStrategyMap.clear();
@@ -268,19 +275,30 @@ export async function hydrateBotLifecycleEnabled(
   const task = fetchLifecycleState(threadId, { background: true, botId })
     .then((res) => {
       if (hydrateEpoch !== getBotCacheEpoch(botId)) return;
-      let changed = applyBotStateFields(botId, {
-        botEnabled: res?.botEnabled,
-        botOverride: res?.botOverride,
-        botStrategy: res?.botStrategy,
-        managedRouting: res?.managedRouting,
-      });
+      let changed = botHydrateUnavailableSet.delete(botId);
+      if (
+        applyBotStateFields(botId, {
+          botEnabled: res?.botEnabled,
+          botOverride: res?.botOverride,
+          botStrategy: res?.botStrategy,
+          managedRouting: res?.managedRouting,
+        })
+      ) {
+        changed = true;
+      }
       if (res?.snapshot && threadId) {
         snapshots.set(threadId, res.snapshot);
         changed = true;
       }
       if (changed) notify();
     })
-    .catch(() => {})
+    .catch(() => {
+      if (hydrateEpoch !== getBotCacheEpoch(botId)) return;
+      if (!botEnabledMap.has(botId) && !botHydrateUnavailableSet.has(botId)) {
+        botHydrateUnavailableSet.add(botId);
+        notify();
+      }
+    })
     .finally(() => {
       if (botInFlight.get(botId) === task) {
         botInFlight.delete(botId);
@@ -303,6 +321,7 @@ export async function toggleBotLifecycleEnabled(
     managedRouting: botManagedRoutingMap.get(botId),
   };
   botSavingSet.add(botId);
+  botHydrateUnavailableSet.delete(botId);
   botEnabledMap.set(botId, nextEnabled);
   botOverrideMap.set(botId, nextEnabled);
   if (prevState.managedRouting) {
@@ -566,6 +585,7 @@ export function resetLifecycleClientStateForTest(): void {
   botStrategyMap.clear();
   botManagedRoutingMap.clear();
   botHydrateAttempt.clear();
+  botHydrateUnavailableSet.clear();
   botInFlight.clear();
   botSavingSet.clear();
   nextBotCacheEpoch = 0;

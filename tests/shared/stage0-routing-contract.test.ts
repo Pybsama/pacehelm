@@ -3,6 +3,9 @@ import {
   AutoRouteDecisionSchema,
   ExecutionTraceSummarySchema,
   HarnessTelemetryEventSchema,
+  MAX_ROUTE_QUOTA_WINDOWS,
+  RouteQuotaWindowSchema,
+  RouteQuotaWindowsSchema,
   TurnExecutionPolicySchema,
   buildExecutionTraceSummary,
   evaluateReadOnlyRetryEligibility,
@@ -661,6 +664,182 @@ describe("scoreRouteCandidates", () => {
     expect(empty.selected).toBeNull();
     expect(empty.ranked).toEqual([]);
     expect(empty.excluded).toEqual([{ routeKey: "off", instanceId: "i4", reason: "unavailable" }]);
+  });
+
+  it("scores multi-window quotaWindows with time-weighted pacing, imminent-reset awareness, and critical reserve protection", () => {
+    const nowMs = 1_800_000_000_000;
+    const FIVE_HOURS_MS = 5 * 60 * 60 * 1_000;
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1_000;
+
+    // 1. Zod schema validates bounds, max array length, positive period, and strict keys.
+    expect(
+      RouteQuotaWindowSchema.safeParse({
+        poolId: "acct-a",
+        remainingFraction: 0.25,
+        periodMs: FIVE_HOURS_MS,
+        resetsAtMs: nowMs + 600_000,
+        reserveFraction: 0.1,
+      }).success,
+    ).toBe(true);
+    expect(RouteQuotaWindowSchema.safeParse({ remainingFraction: 1.1 }).success).toBe(false);
+    expect(RouteQuotaWindowSchema.safeParse({ remainingFraction: -0.01 }).success).toBe(false);
+    expect(RouteQuotaWindowSchema.safeParse({ remainingFraction: 0.5, periodMs: 0 }).success).toBe(false);
+    expect(RouteQuotaWindowSchema.safeParse({ remainingFraction: 0.5, reserveFraction: 1.5 }).success).toBe(false);
+    expect(
+      RouteQuotaWindowsSchema.safeParse(
+        Array.from({ length: MAX_ROUTE_QUOTA_WINDOWS + 1 }, () => ({ remainingFraction: 0.5 })),
+      ).success,
+    ).toBe(false);
+
+    // 2. Fast-reset short window (15% left, resets in 12m; weekly 80% left) beats long weekly deficit (20% left, 5d remaining).
+    const fastResetRoute = {
+      candidate: mkCandidate({
+        routeKey: "fast-reset::m1",
+        instanceId: "inst-fast",
+        quotaHeadroom: undefined,
+        quotaWindows: [
+          { poolId: "p-fast", remainingFraction: 0.15, periodMs: FIVE_HOURS_MS, resetsAtMs: nowMs + 12 * 60_000 },
+          { poolId: "p-fast", remainingFraction: 0.8, periodMs: SEVEN_DAYS_MS, resetsAtMs: nowMs + 5 * 24 * 60 * 60_000 },
+        ],
+      }),
+    };
+    const weeklyDeficitRoute = {
+      candidate: mkCandidate({
+        routeKey: "weekly-deficit::m1",
+        instanceId: "inst-deficit",
+        quotaHeadroom: undefined,
+        quotaWindows: [
+          { poolId: "p-def", remainingFraction: 0.9, periodMs: FIVE_HOURS_MS, resetsAtMs: nowMs + 4 * 60 * 60_000 },
+          { poolId: "p-def", remainingFraction: 0.2, periodMs: SEVEN_DAYS_MS, resetsAtMs: nowMs + 5 * 24 * 60 * 60_000 },
+        ],
+      }),
+    };
+    const pacingRes = scoreRouteCandidates({
+      candidates: [weeklyDeficitRoute, fastResetRoute],
+      strategy: "balanced",
+      difficulty: "standard",
+      nowMs,
+    });
+    expect(pacingRes.selected?.candidate.routeKey).toBe("fast-reset::m1");
+    expect(pacingRes.ranked[0]!.score.components.quotaFit).toBeGreaterThan(pacingRes.ranked[1]!.score.components.quotaFit);
+
+    // 3. Exhausted window still in the future is excluded; window whose resetsAtMs <= nowMs is treated as refreshed.
+    const exhaustedFuture = {
+      candidate: mkCandidate({
+        routeKey: "exhausted::m1",
+        instanceId: "inst-ex",
+        quotaHeadroom: undefined,
+        quotaWindows: [{ remainingFraction: 0, periodMs: FIVE_HOURS_MS, resetsAtMs: nowMs + 3_600_000 }],
+      }),
+    };
+    const alreadyReset = {
+      candidate: mkCandidate({
+        routeKey: "refreshed::m1",
+        instanceId: "inst-ref",
+        quotaHeadroom: undefined,
+        quotaWindows: [{ remainingFraction: 0, periodMs: FIVE_HOURS_MS, resetsAtMs: nowMs - 1_000 }],
+      }),
+    };
+    const resetRes = scoreRouteCandidates({ candidates: [exhaustedFuture, alreadyReset], nowMs });
+    expect(resetRes.selected?.candidate.routeKey).toBe("refreshed::m1");
+    expect(resetRes.selected?.score.components.quotaFit).toBe(1);
+    expect(resetRes.excluded).toEqual([{ routeKey: "exhausted::m1", instanceId: "inst-ex", reason: "quota_exhausted" }]);
+
+    // 4. reserveFraction protects flagship quota on standard tasks when an unreserved alternative exists,
+    //    unlocks for deep_reasoning or critical=true, and falls back gracefully when all candidates are in reserve.
+    const reservedFlagship = {
+      candidate: mkCandidate({
+        routeKey: "reserved-flagship::m1",
+        instanceId: "inst-flag",
+        tier: "flagship",
+        quotaHeadroom: undefined,
+        quotaWindows: [
+          {
+            remainingFraction: 0.15,
+            periodMs: SEVEN_DAYS_MS,
+            resetsAtMs: nowMs + 4 * 24 * 60 * 60_000,
+            reserveFraction: 0.2,
+          },
+        ],
+      }),
+      prior: { qualityScore: 0.96, costScore: 0.8 },
+    };
+    const unreservedStandard = {
+      candidate: mkCandidate({
+        routeKey: "unreserved-bal::m1",
+        instanceId: "inst-bal",
+        tier: "balanced",
+        quotaHeadroom: undefined,
+        quotaWindows: [
+          {
+            remainingFraction: 0.7,
+            periodMs: SEVEN_DAYS_MS,
+            resetsAtMs: nowMs + 4 * 24 * 60 * 60_000,
+            reserveFraction: 0.1,
+          },
+        ],
+      }),
+      prior: { qualityScore: 0.78, costScore: 0.8 },
+    };
+    const nonCritical = scoreRouteCandidates({
+      candidates: [reservedFlagship, unreservedStandard],
+      strategy: "quality",
+      difficulty: "standard",
+      nowMs,
+    });
+    expect(nonCritical.selected?.candidate.routeKey).toBe("unreserved-bal::m1");
+    expect(nonCritical.excluded).toEqual([
+      { routeKey: "reserved-flagship::m1", instanceId: "inst-flag", reason: "quota_reserved" },
+    ]);
+
+    const criticalTurn = scoreRouteCandidates({
+      candidates: [reservedFlagship, unreservedStandard],
+      strategy: "quality",
+      difficulty: "deep_reasoning",
+      nowMs,
+    });
+    expect(criticalTurn.selected?.candidate.routeKey).toBe("reserved-flagship::m1");
+    expect(criticalTurn.excluded).toEqual([]);
+
+    const allReservedFallback = scoreRouteCandidates({
+      candidates: [reservedFlagship],
+      strategy: "balanced",
+      difficulty: "standard",
+      nowMs,
+    });
+    expect(allReservedFallback.selected?.candidate.routeKey).toBe("reserved-flagship::m1");
+    expect(allReservedFallback.excluded).toEqual([]);
+
+    // 5. All-NaN quotaWindows falls back to quotaHeadroom/billing default instead of returning quotaFit = 1.
+    const nanWindowsRoute = {
+      candidate: mkCandidate({
+        routeKey: "nan-windows::m1",
+        instanceId: "inst-nan",
+        quotaHeadroom: 0.4,
+        quotaWindows: [{ remainingFraction: Number.NaN, periodMs: FIVE_HOURS_MS }],
+      }),
+    };
+    const nanRes = scoreRouteCandidates({ candidates: [nanWindowsRoute], nowMs });
+    expect(nanRes.selected?.score.components.quotaFit).toBeCloseTo(0.4, 3);
+
+    // 6. With excludeExhaustedQuota=false, an exhausted unreserved route must NOT cause a reserved non-exhausted route to be excluded.
+    const exhaustedOnlyOther = {
+      candidate: mkCandidate({
+        routeKey: "exhausted-other::m1",
+        instanceId: "inst-ex2",
+        quotaHeadroom: undefined,
+        quotaWindows: [{ remainingFraction: 0, periodMs: FIVE_HOURS_MS, resetsAtMs: nowMs + 3_600_000 }],
+      }),
+    };
+    const reserveVsExhausted = scoreRouteCandidates({
+      candidates: [exhaustedOnlyOther, reservedFlagship],
+      strategy: "balanced",
+      difficulty: "standard",
+      excludeExhaustedQuota: false,
+      nowMs,
+    });
+    expect(reserveVsExhausted.excluded).toEqual([]);
+    expect(reserveVsExhausted.ranked.some((r) => r.candidate.routeKey === "reserved-flagship::m1")).toBe(true);
   });
 });
 

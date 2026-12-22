@@ -104,6 +104,7 @@ export interface LifecycleEngineDeps {
   hasWorkspaceDiff: (botId: string, threadId: string) => boolean;
   getWorkspaceDir?: (botId: string, threadId: string) => string | undefined;
   isWorkerAlive?: (botId: string, workerThreadId: string) => boolean;
+  hasWorkerTask?: (botId: string, workerThreadId: string) => boolean;
   runIndependentAudit?: (input: {
     botId: string;
     threadId: string;
@@ -471,9 +472,14 @@ export class SessionLifecycleEngine {
     if (card.status !== "running" && card.status !== "verifying") {
       return snap;
     }
+    let awaitingExternalAlive = card.status === "running" && this.awaitingExternalWorkers.has(card.workerThreadId);
+    if (awaitingExternalAlive && this.deps.hasWorkerTask && !this.deps.hasWorkerTask(botId, card.workerThreadId)) {
+      this.awaitingExternalWorkers.delete(card.workerThreadId);
+      awaitingExternalAlive = false;
+    }
     const alive =
       (card.status === "verifying" && this.activeVerifyingThreads.has(threadId)) ||
-      (card.status === "running" && this.awaitingExternalWorkers.has(card.workerThreadId)) ||
+      awaitingExternalAlive ||
       this.deps.isWorkerAlive(botId, card.workerThreadId);
     if (alive) return snap;
 

@@ -1,9 +1,32 @@
+import { z } from "zod";
 import { redactSensitiveText, stripEmails, type ExecutionKind } from "./contracts.ts";
 export { stripEmails } from "./contracts.ts";
 import type { ModelTier, RoutingStrategy, TaskDifficulty } from "./policy-schema.ts";
 
 export const ROUTE_BILLING_KINDS = ["subscription", "pay_per_use", "free", "unknown"] as const;
 export type RouteBillingKind = (typeof ROUTE_BILLING_KINDS)[number];
+
+export const MAX_ROUTE_QUOTA_WINDOWS = 8;
+const MAX_QUOTA_WINDOW_PERIOD_MS = 366 * 24 * 60 * 60 * 1_000;
+
+/**
+ * Provider-agnostic quota window for online time-weighted pacing and critical reserve protection.
+ * Hosts normalize vendor-specific limits (e.g. 5-hour / weekly / monthly windows) into this contract.
+ */
+export const RouteQuotaWindowSchema = z.strictObject({
+  /** Optional shared pool identifier when multiple models consume one account window. */
+  poolId: z.string().min(1).max(128).optional(),
+  /** Remaining quota fraction in [0, 1] (0 = exhausted, 1 = full). */
+  remainingFraction: z.number().min(0).max(1),
+  /** Total duration of the quota window in milliseconds (must be positive). */
+  periodMs: z.number().positive().max(MAX_QUOTA_WINDOW_PERIOD_MS).optional(),
+  /** Next reset epoch timestamp in milliseconds. */
+  resetsAtMs: z.number().int().positive().optional(),
+  /** Optional reserve fraction in [0, 1] protected for complex / deep_reasoning / critical tasks. */
+  reserveFraction: z.number().min(0).max(1).optional(),
+});
+export type RouteQuotaWindow = z.infer<typeof RouteQuotaWindowSchema>;
+export const RouteQuotaWindowsSchema = z.array(RouteQuotaWindowSchema).max(MAX_ROUTE_QUOTA_WINDOWS);
 
 /** Provider-agnostic route candidate metadata consumed by the stateless PaceHelm scorer. */
 export interface RouteCandidate {
@@ -25,8 +48,10 @@ export interface RouteCandidate {
   variants?: readonly string[];
   /** Non-negative relative unit cost index (higher = more expensive). */
   relativeCost?: number;
-  /** Remaining quota fraction in [0, 1] (0 = exhausted, 1 = full). */
+  /** Remaining quota fraction in [0, 1] (0 = exhausted, 1 = full); fallback when `quotaWindows` is omitted. */
   quotaHeadroom?: number;
+  /** Normalized multi-window quotas with period and reset timestamps for online pacing. */
+  quotaWindows?: readonly RouteQuotaWindow[];
   activeConcurrency?: number;
   maxConcurrency?: number;
   available?: boolean;
@@ -126,6 +151,10 @@ export interface RouteScoringInput {
   contextTokens?: number;
   maxContextUtilization?: number;
   excludeExhaustedQuota?: boolean;
+  /** Epoch milliseconds for time-weighted quota window pacing; defaults to `Date.now()`. */
+  nowMs?: number;
+  /** Explicit critical-task flag that unlocks quota window `reserveFraction` buffers. */
+  critical?: boolean;
   exclusivity?: ExclusivityFilterContext;
   fuseOptions?: FuseRouteStatsOptions;
 }
@@ -159,6 +188,7 @@ export type RouteExclusionReason =
   | "unavailable"
   | "context_window_exceeded"
   | "quota_exhausted"
+  | "quota_reserved"
   | ExclusivityExclusionReason;
 
 export interface RouteExclusion {
@@ -565,9 +595,104 @@ export function filterByExclusivityGroup<
   return filterExclusivityWithAnchors(candidates, context, sourceGroup, anchors);
 }
 
+interface CandidateQuotaAssessment {
+  exhausted: boolean;
+  reserved: boolean;
+  fit: number;
+}
+
+const MIN_PACING_TIME_RATIO = 0.05;
+const IMMINENT_RESET_TIME_RATIO = 0.1;
+const RESERVE_PENALTY_FACTOR = 0.15;
+
+function evaluateSingleQuotaWindow(
+  window: RouteQuotaWindow,
+  nowMs: number,
+  isCritical: boolean,
+): CandidateQuotaAssessment {
+  const hasReset = typeof window.resetsAtMs === "number" && Number.isFinite(window.resetsAtMs) && window.resetsAtMs > 0;
+  if (hasReset && window.resetsAtMs! <= nowMs) {
+    return { exhausted: false, reserved: false, fit: 1 };
+  }
+  const remaining = clamp01(window.remainingFraction);
+  if (remaining <= 0) {
+    return { exhausted: true, reserved: false, fit: 0 };
+  }
+
+  let timeRemainingRatio: number | undefined;
+  const hasPeriod = typeof window.periodMs === "number" && Number.isFinite(window.periodMs) && window.periodMs > 0;
+  if (hasReset && hasPeriod) {
+    const remainingMs = Math.min(window.periodMs!, Math.max(0, window.resetsAtMs! - nowMs));
+    timeRemainingRatio = clamp01(remainingMs / window.periodMs!);
+  }
+
+  let fit = remaining;
+  if (timeRemainingRatio !== undefined) {
+    const pacingHeadroom = Math.min(1, remaining / Math.max(timeRemainingRatio, MIN_PACING_TIME_RATIO));
+    fit = clamp01(0.35 * remaining + 0.65 * pacingHeadroom);
+  }
+
+  const reserve =
+    typeof window.reserveFraction === "number" && Number.isFinite(window.reserveFraction)
+      ? clamp01(window.reserveFraction)
+      : 0;
+  const shouldProtectReserve =
+    !isCritical &&
+    reserve > 0 &&
+    remaining <= reserve &&
+    (timeRemainingRatio === undefined || timeRemainingRatio > IMMINENT_RESET_TIME_RATIO);
+
+  if (shouldProtectReserve) {
+    return { exhausted: false, reserved: true, fit: clamp01(fit * RESERVE_PENALTY_FACTOR) };
+  }
+  return { exhausted: false, reserved: false, fit };
+}
+
+function evaluateWindowList(
+  windows: readonly RouteQuotaWindow[],
+  nowMs: number,
+  isCritical: boolean,
+): CandidateQuotaAssessment | null {
+  let validCount = 0;
+  let minFit = 1;
+  let anyExhausted = false;
+  let anyReserved = false;
+  for (const window of windows.slice(0, MAX_ROUTE_QUOTA_WINDOWS)) {
+    if (typeof window.remainingFraction !== "number" || !Number.isFinite(window.remainingFraction)) continue;
+    validCount += 1;
+    const result = evaluateSingleQuotaWindow(window, nowMs, isCritical);
+    if (result.exhausted) anyExhausted = true;
+    if (result.reserved) anyReserved = true;
+    if (result.fit < minFit) minFit = result.fit;
+  }
+  if (validCount === 0) return null;
+  return { exhausted: anyExhausted, reserved: anyReserved, fit: anyExhausted ? 0 : minFit };
+}
+
+function resolveFallbackQuota(candidate: RouteCandidate): CandidateQuotaAssessment {
+  if (typeof candidate.quotaHeadroom === "number" && Number.isFinite(candidate.quotaHeadroom)) {
+    return { exhausted: candidate.quotaHeadroom <= 0, reserved: false, fit: clamp01(candidate.quotaHeadroom) };
+  }
+  if (candidate.billingKind === "pay_per_use") return { exhausted: false, reserved: false, fit: 0.85 };
+  if (candidate.billingKind === "unknown") return { exhausted: false, reserved: false, fit: 0.55 };
+  return { exhausted: false, reserved: false, fit: 0.75 };
+}
+
+function evaluateCandidateQuota(
+  candidate: RouteCandidate,
+  nowMs: number,
+  isCritical: boolean,
+): CandidateQuotaAssessment {
+  if (candidate.quotaWindows && candidate.quotaWindows.length > 0) {
+    const assessed = evaluateWindowList(candidate.quotaWindows, nowMs, isCritical);
+    if (assessed) return assessed;
+  }
+  return resolveFallbackQuota(candidate);
+}
+
 function makeHardExclusion(
   candidate: RouteCandidate,
-  reason: "unavailable" | "context_window_exceeded" | "quota_exhausted",
+  reason: "unavailable" | "context_window_exceeded" | "quota_exhausted" | "quota_reserved",
 ): RouteExclusion {
   return {
     routeKey: candidate.routeKey,
@@ -579,6 +704,7 @@ function makeHardExclusion(
 
 function checkHardEligibility(
   candidate: RouteCandidate,
+  quotaAssessment: CandidateQuotaAssessment,
   contextTokens: number | undefined,
   maxContextUtilization: number,
   excludeExhaustedQuota: boolean,
@@ -597,12 +723,7 @@ function checkHardEligibility(
   ) {
     return makeHardExclusion(candidate, "context_window_exceeded");
   }
-  if (
-    excludeExhaustedQuota &&
-    typeof candidate.quotaHeadroom === "number" &&
-    Number.isFinite(candidate.quotaHeadroom) &&
-    candidate.quotaHeadroom <= 0
-  ) {
+  if (excludeExhaustedQuota && quotaAssessment.exhausted) {
     return makeHardExclusion(candidate, "quota_exhausted");
   }
   return null;
@@ -652,15 +773,6 @@ function computeTierFit(
   return computeBalancedTierFit(rank, target, difficulty);
 }
 
-function computeQuotaFit(candidate: RouteCandidate): number {
-  if (typeof candidate.quotaHeadroom === "number" && Number.isFinite(candidate.quotaHeadroom)) {
-    return clamp01(candidate.quotaHeadroom);
-  }
-  if (candidate.billingKind === "pay_per_use") return 0.85;
-  if (candidate.billingKind === "unknown") return 0.55;
-  return 0.75;
-}
-
 function computeConcurrencyFit(candidate: RouteCandidate): number {
   const active =
     typeof candidate.activeConcurrency === "number" &&
@@ -698,12 +810,13 @@ function computeBillingFit(billingKind: RouteBillingKind, quotaFit: number, stra
 
 function computeScoreBreakdown(params: {
   candidate: RouteCandidate;
+  quotaFit: number;
   stats: FusedRouteStats;
   strategy: RoutingStrategy;
   difficulty: TaskDifficulty;
   executionKind?: ExecutionKind;
 }): RouteScoreBreakdown {
-  const { candidate, stats, strategy, difficulty, executionKind } = params;
+  const { candidate, quotaFit, stats, strategy, difficulty, executionKind } = params;
 
   const qualityFit = clamp01(0.6 * stats.qualityScore + 0.25 * stats.successRate + 0.15 * (1 - stats.reworkRate));
   const tierFit = computeTierFit(candidate.tier, strategy, difficulty, executionKind);
@@ -713,7 +826,6 @@ function computeScoreBreakdown(params: {
       ? clamp01(1 / (1 + candidate.relativeCost))
       : clamp01(stats.costScore);
 
-  const quotaFit = computeQuotaFit(candidate);
   const concurrencyFit = computeConcurrencyFit(candidate);
   const reliabilityFit = clamp01(1 - stats.infraFailureRate);
   const cacheFit = clamp01(stats.cacheHitRatio);
@@ -767,6 +879,35 @@ function compareScoredRoutes(a: ScoredRouteCandidate, b: ScoredRouteCandidate): 
   return 0;
 }
 
+function resolveNowMs(raw: number | undefined): number {
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : Date.now();
+}
+
+function applyReserveProtection<T extends { entry: RouteScoringCandidateInput; quotaAssessment: CandidateQuotaAssessment }>(
+  eligible: readonly T[],
+  excluded: RouteExclusion[],
+): readonly T[] {
+  const unreservedNonExhausted = eligible.filter(
+    (item) => !item.quotaAssessment.reserved && !item.quotaAssessment.exhausted,
+  );
+  if (unreservedNonExhausted.length === 0) {
+    return eligible;
+  }
+  const hasReserved = eligible.some((item) => item.quotaAssessment.reserved);
+  if (!hasReserved) {
+    return eligible;
+  }
+  const kept: T[] = [];
+  for (const item of eligible) {
+    if (item.quotaAssessment.reserved) {
+      excluded.push(makeHardExclusion(item.entry.candidate, "quota_reserved"));
+    } else {
+      kept.push(item);
+    }
+  }
+  return kept;
+}
+
 /**
  * Evaluates and ranks compatible route candidates using a two-level (model + channel)
  * multi-objective scorer after hard availability, context, quota, and exclusivity filtering.
@@ -774,6 +915,8 @@ function compareScoredRoutes(a: ScoredRouteCandidate, b: ScoredRouteCandidate): 
 export function scoreRouteCandidates(input: RouteScoringInput): RouteScoringResult {
   const strategy: RoutingStrategy = input.strategy ?? "balanced";
   const difficulty: TaskDifficulty = input.difficulty ?? "standard";
+  const nowMs = resolveNowMs(input.nowMs);
+  const isCritical = input.critical === true || difficulty === "deep_reasoning";
   const maxContextUtilization =
     typeof input.maxContextUtilization === "number" &&
     Number.isFinite(input.maxContextUtilization) &&
@@ -794,11 +937,14 @@ export function scoreRouteCandidates(input: RouteScoringInput): RouteScoringResu
     instanceId: string;
     exclusivityGroup?: string;
     entry: RouteScoringCandidateInput;
+    quotaAssessment: CandidateQuotaAssessment;
   }> = [];
 
   for (const entry of input.candidates) {
+    const quotaAssessment = evaluateCandidateQuota(entry.candidate, nowMs, isCritical);
     const hardExclusion = checkHardEligibility(
       entry.candidate,
+      quotaAssessment,
       input.contextTokens,
       maxContextUtilization,
       excludeExhaustedQuota,
@@ -811,6 +957,7 @@ export function scoreRouteCandidates(input: RouteScoringInput): RouteScoringResu
         instanceId: entry.candidate.instanceId,
         exclusivityGroup: entry.candidate.exclusivityGroup,
         entry,
+        quotaAssessment,
       });
     }
   }
@@ -825,10 +972,13 @@ export function scoreRouteCandidates(input: RouteScoringInput): RouteScoringResu
     });
   }
 
-  const scored: ScoredRouteCandidate[] = groupFiltered.eligible.map(({ entry }) => {
+  const finalEligible = applyReserveProtection(groupFiltered.eligible, excluded);
+
+  const scored: ScoredRouteCandidate[] = finalEligible.map(({ entry, quotaAssessment }) => {
     const stats = entry.fusedStats ?? fuseRouteStats(entry.prior, entry.observed, input.fuseOptions);
     const score = computeScoreBreakdown({
       candidate: entry.candidate,
+      quotaFit: quotaAssessment.fit,
       stats,
       strategy,
       difficulty,
