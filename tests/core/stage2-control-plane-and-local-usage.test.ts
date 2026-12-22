@@ -452,4 +452,110 @@ describe("Stage 2 control plane: bot overrides, clearOverride, local-usage & eva
     expect(preview.meta.execution?.reason).not.toContain("sk_short_leak");
     expect(preview.meta.execution?.reason).not.toContain("cust_reason_99");
   });
+
+  it("persists per-bot routing strategy via existing /api/ext/session-lifecycle/toggle route and clears it on clearOverride", async () => {
+    const dir = tempDirs.makeTempDir();
+    const events: Array<Record<string, unknown>> = [];
+    const lifecycle = createSessionLifecycle({
+      dataDir: dir,
+      appVersion: () => "1.0.0",
+      controlPlaneUrl: () => null,
+      gatewayBaseUrl: () => null,
+      userToken: () => null,
+      getRecentExchanges: () => [],
+      getThreadMeta: () => ({
+        driverKind: "codex",
+        model: "m1",
+        place: "local",
+        contextTokens: 0,
+        windowTokens: 128_000,
+        contextPct: 0,
+      }),
+      getManagedRoutingConfig: (botId) => ({
+        managed: lifecycle.store.getBotOverride(botId) ?? true,
+        strategy: lifecycle.store.getBotStrategy(botId) ?? "balanced",
+        source: lifecycle.store.getBotStrategy(botId) ? "bot" : "department",
+        overridden: Boolean(lifecycle.store.getBotStrategy(botId)),
+        groupManaged: true,
+        groupStrategy: "balanced",
+      }),
+      hasWorkspaceDiff: () => false,
+      startFresh: () => null,
+      spawnEphemeralWorker: async () => null,
+      sendToWorker: async () => false,
+      deleteWorkerTask: () => {},
+      appendMainNotice: () => {},
+      scheduleWarmCompact: () => {},
+      interruptWorker: async () => {},
+      replayWithPriorContext: async () => {},
+      broadcastLifecycle: (ev) => events.push(ev as Record<string, unknown>),
+      botIdForMainThread: (tid) => (tid === "th-strat" ? "bot-strat" : undefined),
+      readBody: async (req) => JSON.parse(String((req as unknown as { rawBody?: string }).rawBody ?? "{}")),
+      mayChat: () => true,
+      isOwnerOrAdmin: () => true,
+    });
+
+    const invoke = async (method: string, pathAndQuery: string, body?: unknown) => {
+      let status = 200;
+      let payload: unknown;
+      const req = { rawBody: body !== undefined ? JSON.stringify(body) : "{}" } as never;
+      await lifecycle.handleRoute({
+        req,
+        res: {} as never,
+        path: pathAndQuery.split("?")[0]!,
+        url: new URL(`http://127.0.0.1${pathAndQuery}`),
+        method,
+        auth: { kind: "owner" },
+        json: (_res, s, b) => {
+          status = s;
+          payload = b;
+          return true;
+        },
+        pass: Symbol("pass"),
+      });
+      return { status, payload: payload as Record<string, unknown> };
+    };
+
+    // Global toggle without botId rejects strategy
+    const badGlobal = await invoke("POST", "/api/ext/session-lifecycle/toggle", { strategy: "quality" });
+    expect(badGlobal.status).toBe(400);
+
+    // Per-bot strategy update via existing toggle route
+    const updated = await invoke("POST", "/api/ext/session-lifecycle/toggle?botId=bot-strat&threadId=th-strat", {
+      botId: "bot-strat",
+      threadId: "th-strat",
+      strategy: "quality",
+    });
+    expect(updated.status).toBe(200);
+    expect(updated.payload).toMatchObject({
+      botId: "bot-strat",
+      botEnabled: true,
+      botStrategy: "quality",
+      managedRouting: { managed: true, strategy: "quality", source: "bot", overridden: true },
+    });
+    expect(events.at(-1)).toMatchObject({ type: "lifecycle.bot_toggle", botId: "bot-strat", botStrategy: "quality" });
+
+    // State route reflects persisted strategy
+    const state = await invoke("GET", "/api/ext/session-lifecycle/state?botId=bot-strat&threadId=th-strat");
+    expect(state.status).toBe(200);
+    expect(state.payload).toMatchObject({ botStrategy: "quality", managedRouting: { strategy: "quality" } });
+
+    // Persists across store reload
+    await lifecycle.store.flush();
+    const reloaded = new SessionLifecycleStore(dir);
+    expect(reloaded.getBotStrategy("bot-strat")).toBe("quality");
+
+    // clearOverride clears both enabled override and strategy override
+    const cleared = await invoke("POST", "/api/ext/session-lifecycle/toggle?botId=bot-strat&threadId=th-strat", {
+      botId: "bot-strat",
+      threadId: "th-strat",
+      clearOverride: true,
+    });
+    expect(cleared.status).toBe(200);
+    expect(cleared.payload).toMatchObject({
+      botOverride: null,
+      botStrategy: null,
+      managedRouting: { managed: true, strategy: "balanced", source: "department", overridden: false },
+    });
+  });
 });

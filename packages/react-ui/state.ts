@@ -1,13 +1,19 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { SessionLifecycleDecision, ThreadLifecycleSnapshot } from "../shared/contracts";
-import type { ManagedRoutingStateView } from "../shared/managed-routing";
-import { clearBotLifecycleOverride, fetchLifecycleState, setBotLifecycleEnabled } from "./api";
+import type { RoutingStrategy, SessionLifecycleDecision, ThreadLifecycleSnapshot } from "../shared/contracts";
+import { normalizeRoutingStrategy, type ManagedRoutingStateView } from "../shared/managed-routing";
+import {
+  clearBotLifecycleOverride,
+  fetchLifecycleState,
+  setBotLifecycleEnabled,
+  setBotLifecycleStrategy,
+} from "./api";
 
 const snapshots = new Map<string, ThreadLifecycleSnapshot>();
 const lastHydrateAttempt = new Map<string, number>();
 const inFlight = new Map<string, Promise<void>>();
 const botEnabledMap = new Map<string, boolean>();
 const botOverrideMap = new Map<string, boolean | null>();
+const botStrategyMap = new Map<string, RoutingStrategy | null>();
 const botManagedRoutingMap = new Map<string, ManagedRoutingStateView>();
 const botHydrateAttempt = new Map<string, number>();
 const botInFlight = new Map<string, Promise<void>>();
@@ -47,11 +53,18 @@ function parseManagedRoutingView(raw: unknown): ManagedRoutingStateView | undefi
   return candidate as ManagedRoutingStateView;
 }
 
+function parseBotStrategy(raw: unknown): RoutingStrategy | null | undefined {
+  if (raw === null) return null;
+  if (raw === "balanced" || raw === "quality" || raw === "speed") return raw;
+  return undefined;
+}
+
 function applyBotStateFields(
   botId: string,
   payload: {
     botEnabled?: unknown;
     botOverride?: unknown;
+    botStrategy?: unknown;
     managedRouting?: unknown;
   },
 ): boolean {
@@ -62,6 +75,11 @@ function applyBotStateFields(
   }
   if (typeof payload.botOverride === "boolean" || payload.botOverride === null) {
     botOverrideMap.set(botId, payload.botOverride);
+    changed = true;
+  }
+  const parsedStrategy = parseBotStrategy(payload.botStrategy);
+  if (parsedStrategy !== undefined) {
+    botStrategyMap.set(botId, parsedStrategy);
     changed = true;
   }
   const view = parseManagedRoutingView(payload.managedRouting);
@@ -80,6 +98,7 @@ function restoreBotStateFields(
   snapshot: {
     enabled: boolean;
     override: boolean | null | undefined;
+    strategy: RoutingStrategy | null | undefined;
     managedRouting: ManagedRoutingStateView | undefined;
   },
 ): void {
@@ -88,6 +107,11 @@ function restoreBotStateFields(
     botOverrideMap.delete(botId);
   } else {
     botOverrideMap.set(botId, snapshot.override);
+  }
+  if (snapshot.strategy === undefined) {
+    botStrategyMap.delete(botId);
+  } else {
+    botStrategyMap.set(botId, snapshot.strategy);
   }
   if (snapshot.managedRouting === undefined) {
     botManagedRoutingMap.delete(botId);
@@ -117,6 +141,7 @@ export function applyLifecycleRuntimeEvent(event: {
   botId?: unknown;
   botEnabled?: unknown;
   botOverride?: unknown;
+  botStrategy?: unknown;
   managedRouting?: unknown;
 }): boolean {
   if (!event || typeof event !== "object") return false;
@@ -148,6 +173,7 @@ export function applyLifecycleRuntimeEvent(event: {
     applyBotStateFields(event.botId, {
       botEnabled: event.botEnabled,
       botOverride: event.botOverride,
+      botStrategy: event.botStrategy,
       managedRouting: event.managedRouting,
     });
     notify();
@@ -164,6 +190,20 @@ export function getBotLifecycleEnabled(botId?: string): boolean {
 export function getBotLifecycleOverride(botId?: string): boolean | null {
   if (!botId) return null;
   return botOverrideMap.get(botId) ?? null;
+}
+
+export function getBotLifecycleStrategy(botId?: string): RoutingStrategy | null {
+  if (!botId) return null;
+  return botStrategyMap.get(botId) ?? null;
+}
+
+export function getEffectiveBotStrategy(botId?: string): RoutingStrategy {
+  if (!botId) return "balanced";
+  const view = botManagedRoutingMap.get(botId);
+  if (view?.strategy) return normalizeRoutingStrategy(view.strategy, "balanced");
+  const stored = botStrategyMap.get(botId);
+  if (stored) return normalizeRoutingStrategy(stored, "balanced");
+  return "balanced";
 }
 
 export function getBotManagedRouting(botId?: string): ManagedRoutingStateView | null {
@@ -193,6 +233,7 @@ export function invalidateLifecycleBotCache(botId?: string): void {
     botHydrateAttempt.delete(botId);
     botInFlight.delete(botId);
     botOverrideMap.delete(botId);
+    botStrategyMap.delete(botId);
     botManagedRoutingMap.delete(botId);
     botEnabledMap.delete(botId);
     botCacheEpochMap.set(botId, nextBotCacheEpoch);
@@ -200,6 +241,7 @@ export function invalidateLifecycleBotCache(botId?: string): void {
     botHydrateAttempt.clear();
     botInFlight.clear();
     botOverrideMap.clear();
+    botStrategyMap.clear();
     botManagedRoutingMap.clear();
     botEnabledMap.clear();
     globalBotCacheEpoch = nextBotCacheEpoch;
@@ -229,6 +271,7 @@ export async function hydrateBotLifecycleEnabled(
       let changed = applyBotStateFields(botId, {
         botEnabled: res?.botEnabled,
         botOverride: res?.botOverride,
+        botStrategy: res?.botStrategy,
         managedRouting: res?.managedRouting,
       });
       if (res?.snapshot && threadId) {
@@ -256,6 +299,7 @@ export async function toggleBotLifecycleEnabled(
   const prevState = {
     enabled: getBotLifecycleEnabled(botId),
     override: botOverrideMap.get(botId),
+    strategy: botStrategyMap.get(botId),
     managedRouting: botManagedRoutingMap.get(botId),
   };
   botSavingSet.add(botId);
@@ -279,6 +323,7 @@ export async function toggleBotLifecycleEnabled(
     applyBotStateFields(botId, {
       botEnabled: resolved,
       botOverride: res?.botOverride !== undefined ? res.botOverride : nextEnabled,
+      botStrategy: res?.botStrategy,
       managedRouting: res?.managedRouting,
     });
     notify();
@@ -292,11 +337,83 @@ export async function toggleBotLifecycleEnabled(
   }
 }
 
+function resolveOptimisticStrategySource(
+  prev: ManagedRoutingStateView,
+  hasGroupManaged: boolean,
+  differsFromGroup: boolean,
+): ManagedRoutingStateView["source"] {
+  if (!prev.managed) return "off";
+  if (differsFromGroup) return "bot";
+  if (!hasGroupManaged) return "bot";
+  return prev.source === "group" ? "group" : "department";
+}
+
+function buildOptimisticStrategyRouting(
+  prev: ManagedRoutingStateView,
+  nextStrategy: RoutingStrategy | null,
+): ManagedRoutingStateView {
+  const resolvedStrategy = nextStrategy ?? prev.groupStrategy ?? "balanced";
+  const hasGroupManaged = prev.groupManaged === true;
+  const differsFromGroup =
+    hasGroupManaged && prev.groupStrategy !== undefined && prev.groupStrategy !== resolvedStrategy;
+  const nextOverridden =
+    differsFromGroup ||
+    (prev.managed && prev.groupManaged === false) ||
+    (!prev.managed && hasGroupManaged);
+  return {
+    ...prev,
+    strategy: resolvedStrategy,
+    source: resolveOptimisticStrategySource(prev, hasGroupManaged, differsFromGroup),
+    overridden: nextOverridden,
+  };
+}
+
+export async function updateBotLifecycleStrategy(
+  botId: string,
+  nextStrategy: RoutingStrategy | null,
+  threadId?: string,
+): Promise<RoutingStrategy> {
+  if (!botId || botSavingSet.has(botId)) return getEffectiveBotStrategy(botId);
+  const prevState = {
+    enabled: getBotLifecycleEnabled(botId),
+    override: botOverrideMap.get(botId),
+    strategy: botStrategyMap.get(botId),
+    managedRouting: botManagedRoutingMap.get(botId),
+  };
+  botSavingSet.add(botId);
+  nextBotCacheEpoch += 1;
+  botCacheEpochMap.set(botId, nextBotCacheEpoch);
+  botStrategyMap.set(botId, nextStrategy);
+  if (prevState.managedRouting) {
+    botManagedRoutingMap.set(botId, buildOptimisticStrategyRouting(prevState.managedRouting, nextStrategy));
+  }
+  botHydrateAttempt.set(botId, Date.now());
+  notify();
+  try {
+    const res = await setBotLifecycleStrategy(botId, nextStrategy, threadId);
+    applyBotStateFields(botId, {
+      botEnabled: res?.botEnabled,
+      botOverride: res?.botOverride,
+      botStrategy: res?.botStrategy !== undefined ? res.botStrategy : nextStrategy,
+      managedRouting: res?.managedRouting,
+    });
+    notify();
+    return getEffectiveBotStrategy(botId);
+  } catch {
+    restoreBotStateFields(botId, prevState);
+    return getEffectiveBotStrategy(botId);
+  } finally {
+    botSavingSet.delete(botId);
+    notify();
+  }
+}
+
 export async function resetBotLifecycleToGroup(botId: string, threadId?: string): Promise<boolean> {
   if (!botId || botSavingSet.has(botId)) return getBotLifecycleEnabled(botId);
   const prevState = {
     enabled: getBotLifecycleEnabled(botId),
     override: botOverrideMap.get(botId),
+    strategy: botStrategyMap.get(botId),
     managedRouting: botManagedRoutingMap.get(botId),
   };
   botSavingSet.add(botId);
@@ -306,6 +423,7 @@ export async function resetBotLifecycleToGroup(botId: string, threadId?: string)
     applyBotStateFields(botId, {
       botEnabled: res?.botEnabled,
       botOverride: res?.botOverride !== undefined ? res.botOverride : null,
+      botStrategy: res?.botStrategy !== undefined ? res.botStrategy : null,
       managedRouting: res?.managedRouting,
     });
     notify();
@@ -327,6 +445,8 @@ export function useBotLifecycleEnabled(
   enabled: boolean;
   saving: boolean;
   botOverride: boolean | null;
+  botStrategy: RoutingStrategy | null;
+  strategy: RoutingStrategy;
   managedRouting: ManagedRoutingStateView | null;
 } {
   const enabled = useSyncExternalStore(
@@ -344,6 +464,16 @@ export function useBotLifecycleEnabled(
     () => getBotLifecycleOverride(botId),
     () => getBotLifecycleOverride(botId),
   );
+  const botStrategy = useSyncExternalStore(
+    subscribe,
+    () => getBotLifecycleStrategy(botId),
+    () => getBotLifecycleStrategy(botId),
+  );
+  const strategy = useSyncExternalStore(
+    subscribe,
+    () => getEffectiveBotStrategy(botId),
+    () => getEffectiveBotStrategy(botId),
+  );
   const managedRouting = useSyncExternalStore(
     subscribe,
     () => getBotManagedRouting(botId),
@@ -359,7 +489,7 @@ export function useBotLifecycleEnabled(
     if (!hydrate || !botId) return;
     void hydrateBotLifecycleEnabled(botId, threadId);
   }, [hydrate, botId, threadId, cacheEpoch]);
-  return { enabled, saving, botOverride, managedRouting };
+  return { enabled, saving, botOverride, botStrategy, strategy, managedRouting };
 }
 
 export async function hydrateThreadLifecycle(threadId: string, force = false): Promise<void> {
@@ -387,6 +517,7 @@ export async function hydrateThreadLifecycle(threadId: string, force = false): P
           applyBotStateFields(res.botId, {
             botEnabled: res.botEnabled,
             botOverride: res.botOverride,
+            botStrategy: res.botStrategy,
             managedRouting: res.managedRouting,
           })
         ) {
@@ -432,6 +563,7 @@ export function resetLifecycleClientStateForTest(): void {
   inFlight.clear();
   botEnabledMap.clear();
   botOverrideMap.clear();
+  botStrategyMap.clear();
   botManagedRoutingMap.clear();
   botHydrateAttempt.clear();
   botInFlight.clear();

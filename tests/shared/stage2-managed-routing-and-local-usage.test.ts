@@ -127,7 +127,7 @@ describe("Stage 2 managed routing policy inheritance & strategy helpers", () => 
       overridden: true,
     });
 
-    // 6. Bot explicit ON when group is already ON is not marked overridden
+    // 6. Bot explicit ON when group is already ON is not marked overridden unless botStrategy differs from groupStrategy
     expect(
       resolveManagedRoutingPolicy({
         globalEnabled: true,
@@ -139,6 +139,49 @@ describe("Stage 2 managed routing policy inheritance & strategy helpers", () => 
       strategy: "quality",
       source: "bot",
       overridden: false,
+    });
+
+    // 7. Default unconfigured & inherited group branches honor per-bot botStrategy without spurious overridden
+    expect(
+      resolveManagedRoutingPolicy({
+        globalEnabled: true,
+        groupConfig: null,
+        botOverride: null,
+        botStrategy: "speed",
+      }),
+    ).toEqual({
+      managed: true,
+      strategy: "speed",
+      source: "bot",
+      overridden: false,
+    });
+
+    expect(
+      resolveManagedRoutingPolicy({
+        globalEnabled: true,
+        groupConfig: { managed: true, strategy: "balanced" },
+        botOverride: null,
+        botStrategy: "balanced",
+      }),
+    ).toEqual({
+      managed: true,
+      strategy: "balanced",
+      source: "group",
+      overridden: false,
+    });
+
+    expect(
+      resolveManagedRoutingPolicy({
+        globalEnabled: true,
+        groupConfig: { managed: true, strategy: "balanced" },
+        botOverride: null,
+        botStrategy: "quality",
+      }),
+    ).toEqual({
+      managed: true,
+      strategy: "quality",
+      source: "bot",
+      overridden: true,
     });
 
     expect(normalizeRoutingStrategy("invalid", "speed")).toBe("speed");

@@ -11,6 +11,7 @@ import {
   extractAcceptanceCriteria,
 } from "../../packages/core/readonly-policy.ts";
 import {
+  captureExternalFileFingerprints,
   captureWorkspaceBaseline,
   captureWorkspaceBaselineAsync,
   detectWorkerAwaitingUserInput,
@@ -778,5 +779,142 @@ describe("Adaptive Verification Engine (L1 deterministic + L2 independent audit)
         bypassCache: true,
       }),
     ).toBe(fakeExe);
+  });
+
+  it("rejects untouched pre-existing workspace file mentions under requireDiff, credits fresh external edits, and enforces hop incremental diff", async () => {
+    const wsDir = makeWorkspace();
+    const reportPath = join(wsDir, "comparison-report.md");
+    writeFileSync(reportPath, "# Old report\n");
+    const baseline = captureWorkspaceBaseline(wsDir);
+
+    // 1. Mentioning an untouched pre-existing file in replyText MUST FAIL requireDiff=true.
+    const untouchedMention = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      replyText: "Checking external data before rewriting `comparison-report.md`.",
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Rewrite comparison-report.md"],
+      requireDiff: true,
+    });
+    expect(untouchedMention.passed).toBe(false);
+    expect(untouchedMention.checks.find((c) => c.id === "artifact")?.status).toBe("fail");
+    expect(untouchedMention.checks.find((c) => c.id === "artifact")?.detail).toContain(
+      "No created or modified files",
+    );
+
+    // 2. External absolute path modified after startedAtMs passes; untouched older external file fails.
+    const outerDir = makeWorkspace();
+    const oldExternal = join(outerDir, "stale-external.md");
+    writeFileSync(oldExternal, "# old\n");
+    const futureStartMs = Date.now() + 5_000;
+    const staleExternalCheck = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      startedAtMs: futureStartMs,
+      replyText: `Referenced \`${oldExternal}\` without changing it.`,
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Update external doc"],
+      requireDiff: true,
+    });
+    expect(staleExternalCheck.passed).toBe(false);
+
+    const freshExternal = join(outerDir, "fresh-external.md");
+    const beforeFreshMs = Date.now();
+    writeFileSync(freshExternal, "# freshly updated\n");
+    const freshExternalCheck = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      startedAtMs: beforeFreshMs,
+      replyText: `Updated \`${freshExternal}\` with new metrics.`,
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Update external doc"],
+      requireDiff: true,
+    });
+    expect(freshExternalCheck.passed).toBe(true);
+    expect(freshExternalCheck.changedFiles).toContain(freshExternal);
+
+    // 3. Hop incremental diff rejects Hop 1 zero-edit on top of Hop 0 dirty workspace.
+    writeFileSync(join(wsDir, "hop0-partial.md"), "partial hop0 draft\n");
+    const hop1Baseline = captureWorkspaceBaseline(wsDir);
+    const hop1NoEdit = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      hopStartBaseline: hop1Baseline,
+      replyText: "Re-checked `hop0-partial.md`.",
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Finish hop0-partial.md"],
+      requireDiff: true,
+    });
+    expect(hop1NoEdit.passed).toBe(false);
+    expect(hop1NoEdit.checks.find((c) => c.id === "artifact")?.detail).toContain("No new created or modified files");
+
+    writeFileSync(join(wsDir, "hop0-partial.md"), "completed by hop1\n");
+    const hop1Edited = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      hopStartBaseline: hop1Baseline,
+      replyText: "Completed `hop0-partial.md`.",
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Finish hop0-partial.md"],
+      requireDiff: true,
+    });
+    expect(hop1Edited.passed).toBe(true);
+
+    // 4. Hop 1 external absolute path unchanged within < 1s MUST FAIL incremental check; edited external file passes.
+    const hopExternalFile = join(outerDir, "hop-external.md");
+    writeFileSync(hopExternalFile, "# hop0 external write\n");
+    const hopStartAt = Date.now();
+    const hop1ExtFps = captureExternalFileFingerprints([hopExternalFile]);
+    const hop1ExternalNoEdit = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      hopStartBaseline: captureWorkspaceBaseline(wsDir),
+      hopStartExternalFingerprints: hop1ExtFps,
+      startedAtMs: hopStartAt - 200,
+      hopStartedAtMs: hopStartAt,
+      replyText: `Checked \`${hopExternalFile}\` without editing.`,
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Update external doc"],
+      requireDiff: true,
+    });
+    expect(hop1ExternalNoEdit.passed).toBe(false);
+
+    // Without fingerprint map either, strictMtime rejects Hop 0 file written before hopStartedAtMs (no -1_000ms bypass).
+    const hop1ExternalNoFpBypass = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      hopStartBaseline: captureWorkspaceBaseline(wsDir),
+      startedAtMs: hopStartAt - 200,
+      hopStartedAtMs: hopStartAt + 50,
+      replyText: `Checked \`${hopExternalFile}\` without editing.`,
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Update external doc"],
+      requireDiff: true,
+    });
+    expect(hop1ExternalNoFpBypass.passed).toBe(false);
+
+    // Actual content mutation on the external file passes Hop 1 incremental check.
+    writeFileSync(hopExternalFile, "# hop1 real edit\n");
+    const hop1ExternalEdited = await runL1DeterministicChecks({
+      cwd: wsDir,
+      beforeBaseline: baseline,
+      hopStartBaseline: captureWorkspaceBaseline(wsDir),
+      hopStartExternalFingerprints: hop1ExtFps,
+      startedAtMs: hopStartAt - 200,
+      hopStartedAtMs: hopStartAt,
+      replyText: `Updated \`${hopExternalFile}\`.`,
+      tier: "checkpoint",
+      acceptanceCriteria: [],
+      userRequirements: ["Update external doc"],
+      requireDiff: true,
+    });
+    expect(hop1ExternalEdited.passed).toBe(true);
   });
 });

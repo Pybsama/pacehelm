@@ -212,20 +212,20 @@ export function buildPreTurnQuestions(phase: LifecyclePhase) {
     needsIsolatedExec: {
       type: "noul",
       instructions:
-        "Evaluate ONLY currentMessage on its own (ignore prior recentExchanges and phase). True ONLY if currentMessage itself asks the assistant to execute a substantive multi-step coding, file-building, app-creation, refactoring, heavy deep research/QA audit, or plan-implementation task right now (for example: locking final scope/requirements and commanding immediate execution like '开始做 V1'/'start implementing', confirming a plan to start creating/updating files, building or upgrading an HTML/web app with self-checks, or running a deep multi-repo investigation). False for greetings, self-introduction, questions/Q&A, notifying/coordinating teammates, status checks, reminders, human login/device-code auth setup, still clarifying/planning without executing yet, or tiny single-step edits.",
+        "Evaluate ONLY currentMessage on its own (ignore prior recentExchanges and phase). True ONLY if currentMessage itself asks the assistant to execute a substantive multi-step coding, file-building, app-creation, refactoring, heavy deep research/QA audit, or plan-implementation task right now (for example: locking final scope/requirements and commanding immediate execution like '开始做 V1'/'start implementing', confirming a plan to start creating/updating files, building or upgrading an HTML/web app with self-checks, or running a deep multi-repo investigation). False for greetings, self-introduction, questions/Q&A, notifying/coordinating teammates, rewriting/updating an existing document or report that depends on ongoing conversation history or teammate consultation, status checks, reminders, human login/device-code auth setup, still clarifying/planning without executing yet, or tiny single-step edits.",
       criteria: {
         true: "currentMessage itself requests executing multi-step coding, app/file building, heavy deep research/audit, or confirmed-plan implementation now",
-        false: "Greeting, Q&A, teammate notification/coordination, status check, human auth/setup prompt, still planning/clarifying, or tiny one-step edit",
+        false: "Greeting, Q&A, teammate notification/coordination, context-dependent document rewrite requiring ongoing thread history or peer input, status check, human auth/setup prompt, still planning/clarifying, or tiny one-step edit",
       },
     },
     executionKind: {
       type: "choice",
       instructions:
-        "Classify the primary work type of currentMessage. Choose workspace_build when creating, editing, or fixing code, apps, tests, or workspace files; research_or_audit when conducting research, codebase/design analysis, visual/spec proposals, or QA verification without primary code authoring; interactive_or_coordination when notifying/coordinating teammates, checking status, issuing reminders, or guiding human sign-in, device-code auth, credentials, or environment setup.",
+        "Classify the primary work type of currentMessage. Choose workspace_build when creating, editing, or fixing code, apps, tests, or workspace files; research_or_audit when conducting research, codebase/design analysis, visual/spec proposals, or QA verification without primary code authoring; interactive_or_coordination when notifying/coordinating teammates, rewriting/updating an existing report using ongoing thread context or peer feedback, checking status, issuing reminders, or guiding human sign-in, device-code auth, credentials, or environment setup.",
       criteria: {
         workspace_build: "Creating, editing, refactoring, debugging, or building code, scripts, tests, or workspace files",
         research_or_audit: "Deep investigation, architecture/visual design proposals, comparative analysis, or QA audit",
-        interactive_or_coordination: "Multi-agent coordination/notifications, status checks, follow-up pings, or human login/device-code/setup assistance",
+        interactive_or_coordination: "Multi-agent coordination/notifications, ongoing-context report updates requiring peer consultation, status checks, follow-up pings, or human login/device-code/setup assistance",
       },
     },
     taskDifficulty: {

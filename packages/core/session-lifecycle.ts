@@ -1,24 +1,27 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import type {
-  FeatureEvalContextMode,
-  FeatureEvalTargetKind,
-  HarnessCatalogModel,
-  HarnessPolicyBundle,
-  HarnessThreadRuntimeContext,
-  RetryReadOnlyReplyErrorStatus,
-  RetryReadOnlyReplyInput,
-  RetryReadOnlyReplyResult,
-  SessionLifecycleDecision,
-  SessionLifecycleToggles,
-  ThreadLifecycleSnapshot,
-  TurnExecutionPolicy,
+import {
+  ROUTING_STRATEGIES,
+  type FeatureEvalContextMode,
+  type FeatureEvalTargetKind,
+  type HarnessCatalogModel,
+  type HarnessPolicyBundle,
+  type HarnessThreadRuntimeContext,
+  type RetryReadOnlyReplyErrorStatus,
+  type RetryReadOnlyReplyInput,
+  type RetryReadOnlyReplyResult,
+  type RoutingStrategy,
+  type SessionLifecycleDecision,
+  type SessionLifecycleToggles,
+  type ThreadLifecycleSnapshot,
+  type TurnExecutionPolicy,
 } from "../shared/contracts.ts";
 import {
   buildExecutionTraceSummary,
   ExecutionTraceSummarySchema,
   sanitizeTraceId,
   type ExecutionTraceSummary,
+  type RouteSelectionSource,
 } from "../shared/execution-trace.ts";
 import {
   InstanceLocalUsageSnapshotSchema,
@@ -110,7 +113,13 @@ export interface SessionLifecycleHostDeps {
     botId: string,
     threadId: string,
     text: string,
-    meta?: { kind?: "activity" | "text"; turnSucceeded?: boolean; workerThreadId?: string },
+    meta?: {
+      kind?: "activity" | "text";
+      turnSucceeded?: boolean;
+      workerThreadId?: string;
+      execution?: ExecutionTraceSummary;
+      modelSelectionSource?: RouteSelectionSource;
+    },
   ) => void;
   scheduleWarmCompact: (target: { botId: string; threadId: string; instanceId: string }, contextTokens?: number) => void;
   interruptWorker: (botId: string, workerThreadId: string) => Promise<void>;
@@ -123,6 +132,7 @@ export interface SessionLifecycleHostDeps {
     botId?: string;
     botEnabled?: boolean;
     botOverride?: boolean | null;
+    botStrategy?: RoutingStrategy | null;
     managedRouting?: ManagedRoutingStateView;
   }) => void;
   onDecisionLog?: (row: {
@@ -160,6 +170,7 @@ const ToggleBodySchema = z.strictObject({
   botId: z.string().trim().min(1).max(200).optional(),
   threadId: z.string().trim().min(1).max(200).optional(),
   enabled: z.boolean().optional(),
+  strategy: z.enum(ROUTING_STRATEGIES).nullable().optional(),
   clearOverride: z.boolean().optional(),
   clarify: z.boolean().optional(),
   isolatedExec: z.boolean().optional(),
@@ -408,14 +419,27 @@ function resolveEffectiveBotState(
 ): {
   botEnabled: boolean;
   botOverride: boolean | null;
+  botStrategy: RoutingStrategy | null;
   managedRouting?: ManagedRoutingStateView;
 } {
   const rawOverride = store.getBotOverride(botId);
   const botOverride = typeof rawOverride === "boolean" ? rawOverride : null;
+  const botStrategy = store.getBotStrategy(botId) ?? null;
   let managedRouting = readHostManagedRoutingConfig(deps, botId, threadId);
   const globalEnabled = store.getToggles().enabled;
   if (!globalEnabled && managedRouting?.managed) {
     managedRouting = { ...managedRouting, managed: false, source: "off" };
+  }
+  if (managedRouting?.managed && botStrategy !== null) {
+    const strategyDiffersFromGroup =
+      managedRouting.groupManaged === true &&
+      managedRouting.groupStrategy !== undefined &&
+      managedRouting.groupStrategy !== botStrategy;
+    managedRouting = {
+      ...managedRouting,
+      strategy: botStrategy,
+      ...(strategyDiffersFromGroup ? { source: "bot" as const, overridden: true } : {}),
+    };
   }
   let botEnabled = false;
   if (globalEnabled) {
@@ -424,6 +448,7 @@ function resolveEffectiveBotState(
   return {
     botEnabled,
     botOverride,
+    botStrategy,
     ...(managedRouting ? { managedRouting } : {}),
   };
 }
@@ -492,6 +517,7 @@ function handleStateRoute(
           botId,
           botEnabled: effective.botEnabled,
           botOverride: effective.botOverride,
+          botStrategy: effective.botStrategy,
           ...(effective.managedRouting ? { managedRouting: effective.managedRouting } : {}),
         }
       : {}),
@@ -580,24 +606,46 @@ function resolveToggleTarget(
   return { botId, threadId };
 }
 
+function applyBotToggleMutation(
+  store: SessionLifecycleStore,
+  botId: string,
+  body: { enabled?: boolean; strategy?: RoutingStrategy | null; clearOverride?: boolean },
+): string | null {
+  if (body.clearOverride === true) {
+    store.clearBotOverride(botId);
+    return null;
+  }
+  const hasEnabled = typeof body.enabled === "boolean";
+  const hasStrategy = body.strategy !== undefined;
+  if (!hasEnabled && !hasStrategy) {
+    return "Missing boolean enabled flag or strategy for bot toggle.";
+  }
+  if (hasEnabled) {
+    store.setBotEnabled(botId, body.enabled as boolean);
+  }
+  if (body.strategy === null) {
+    store.clearBotStrategy(botId);
+  } else if (body.strategy !== undefined) {
+    store.setBotStrategy(botId, body.strategy);
+  }
+  return null;
+}
+
 function handleBotToggle(
   deps: SessionLifecycleHostDeps,
   store: SessionLifecycleStore,
   engine: SessionLifecycleEngine,
   target: { botId: string; threadId?: string; ownerResolved?: boolean },
-  body: { enabled?: boolean; clearOverride?: boolean },
+  body: { enabled?: boolean; strategy?: RoutingStrategy | null; clearOverride?: boolean },
   ctx: RouteAuthResponseCtx,
 ): boolean {
   if (target.threadId && !target.ownerResolved && !deps.isOwnerOrAdmin(ctx.auth)) {
     return ctx.json(ctx.res, 403, { error: "Forbidden." });
   }
   if (!deps.mayChat(ctx.auth, target.botId)) return ctx.json(ctx.res, 403, { error: "Forbidden." });
-  if (body.clearOverride === true) {
-    store.clearBotOverride(target.botId);
-  } else if (typeof body.enabled === "boolean") {
-    store.setBotEnabled(target.botId, body.enabled);
-  } else {
-    return ctx.json(ctx.res, 400, { error: "Missing boolean enabled flag for bot toggle." });
+  const mutationError = applyBotToggleMutation(store, target.botId, body);
+  if (mutationError) {
+    return ctx.json(ctx.res, 400, { error: mutationError });
   }
   const effective = resolveEffectiveBotState(deps, store, target.botId, target.threadId);
   if (!effective.botEnabled && target.threadId && store.getThread(target.threadId).phase === "clarifying") {
@@ -610,6 +658,7 @@ function handleBotToggle(
       botId: target.botId,
       botEnabled: effective.botEnabled,
       botOverride: effective.botOverride,
+      botStrategy: effective.botStrategy,
       ...(effective.managedRouting ? { managedRouting: effective.managedRouting } : {}),
     });
   }
@@ -618,6 +667,7 @@ function handleBotToggle(
     botId: target.botId,
     botEnabled: effective.botEnabled,
     botOverride: effective.botOverride,
+    botStrategy: effective.botStrategy,
     ...(effective.managedRouting ? { managedRouting: effective.managedRouting } : {}),
   });
 }
@@ -640,15 +690,18 @@ async function handleToggleRoute(
       store,
       engine,
       { botId: target.botId, threadId: target.threadId, ownerResolved: target.ownerResolved },
-      { enabled: body.data.enabled, clearOverride: body.data.clearOverride },
+      { enabled: body.data.enabled, strategy: body.data.strategy, clearOverride: body.data.clearOverride },
       ctx,
     );
   }
   if (body.data.clearOverride !== undefined) {
     return ctx.json(ctx.res, 400, { error: "clearOverride requires botId or threadId." });
   }
+  if (body.data.strategy !== undefined) {
+    return ctx.json(ctx.res, 400, { error: "strategy requires botId or threadId." });
+  }
   if (!deps.isOwnerOrAdmin(ctx.auth)) return ctx.json(ctx.res, 403, { error: "Forbidden." });
-  const { botId: _botId, threadId: _threadId, clearOverride: _clearOverride, ...globalPatch } = body.data;
+  const { botId: _botId, threadId: _threadId, clearOverride: _clearOverride, strategy: _strategy, ...globalPatch } = body.data;
   const toggles: SessionLifecycleToggles = store.updateToggles(globalPatch);
   return ctx.json(ctx.res, 200, { toggles });
 }
@@ -868,6 +921,7 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
       threadId: string;
       text: string;
       isAutomatedOrInternal?: boolean;
+      requiresMainThreadContext?: boolean;
     }): Promise<BeforeTurnOutcome> {
       return engine.beforeUserTurn(input);
     },
@@ -880,6 +934,9 @@ export function createSessionLifecycle(deps: SessionLifecycleHostDeps) {
       replyText: string;
       errorText?: string;
       isAutomatedOrInternal?: boolean;
+      awaitingExternalWork?: boolean;
+      awaitingExternalReason?: string;
+      execution?: ExecutionTraceSummary;
     }): Promise<void> {
       return engine.afterTurn(input);
     },

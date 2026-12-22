@@ -74,27 +74,44 @@ export function resolveManagedRoutingPolicy(input: ResolveManagedRoutingPolicyIn
   }
 
   const groupStrategy = groupConfig?.strategy !== undefined ? normalizeRoutingStrategy(groupConfig.strategy, fallbackStrategy) : undefined;
+  const botStrategy = input.botStrategy !== undefined ? normalizeRoutingStrategy(input.botStrategy, fallbackStrategy) : undefined;
   if (input.botOverride === true) {
-    const botStrategy = input.botStrategy !== undefined ? normalizeRoutingStrategy(input.botStrategy, fallbackStrategy) : undefined;
+    const resolvedStrategy = botStrategy ?? groupStrategy ?? fallbackStrategy;
+    const strategyDiffersFromGroup =
+      groupConfig?.managed === true && groupStrategy !== undefined && resolvedStrategy !== groupStrategy;
     return {
       managed: true,
-      strategy: botStrategy ?? groupStrategy ?? fallbackStrategy,
+      strategy: resolvedStrategy,
       source: "bot",
-      overridden: groupConfig?.managed !== true,
+      overridden: groupConfig?.managed !== true || strategyDiffersFromGroup,
     };
   }
 
   if (!groupConfig) {
     if (input.defaultManagedWhenUnconfigured !== false) {
-      return { managed: true, strategy: fallbackStrategy, source: "bot", overridden: false };
+      return {
+        managed: true,
+        strategy: botStrategy ?? fallbackStrategy,
+        source: "bot",
+        overridden: false,
+      };
     }
     return { managed: false, strategy: "balanced", source: "off", overridden: false };
   }
 
   if (groupConfig.managed) {
+    const effectiveGroupStrategy = groupStrategy ?? fallbackStrategy;
+    if (botStrategy !== undefined && botStrategy !== effectiveGroupStrategy) {
+      return {
+        managed: true,
+        strategy: botStrategy,
+        source: "bot",
+        overridden: true,
+      };
+    }
     return {
       managed: true,
-      strategy: groupStrategy ?? fallbackStrategy,
+      strategy: effectiveGroupStrategy,
       source: "group",
       overridden: false,
     };

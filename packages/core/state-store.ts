@@ -4,18 +4,23 @@ import { dirname, join } from "node:path";
 import {
   DEFAULT_LIFECYCLE_TOGGLES,
   EMPTY_LIFECYCLE_METRICS,
+  ROUTING_STRATEGIES,
   type AutoFreshBannerMeta,
   type IsolatedTaskCardState,
   type LifecyclePhase,
+  type RoutingStrategy,
   type SessionLifecycleDecision,
   type SessionLifecycleMetrics,
   type SessionLifecycleToggles,
   type ThreadLifecycleSnapshot,
 } from "../shared/contracts.ts";
 
+const VALID_BOT_STRATEGIES: ReadonlySet<string> = new Set(ROUTING_STRATEGIES);
+
 interface PersistedLifecycleFile {
   toggles: SessionLifecycleToggles;
   botEnabled: Record<string, boolean>;
+  botStrategies: Record<string, RoutingStrategy>;
   metrics: SessionLifecycleMetrics;
   threads: Record<string, ThreadLifecycleSnapshot>;
 }
@@ -69,6 +74,26 @@ function atomicWriteJsonSync(filePath: string, payload: string, seq: number): vo
   }
 }
 
+function parseBotEnabledMap(raw: unknown): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [key, val] of Object.entries(raw)) {
+    if (typeof val === "boolean") out[key] = val;
+  }
+  return out;
+}
+
+function parseBotStrategiesMap(raw: unknown): Record<string, RoutingStrategy> {
+  const out: Record<string, RoutingStrategy> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [key, val] of Object.entries(raw)) {
+    if (typeof val === "string" && VALID_BOT_STRATEGIES.has(val)) {
+      out[key] = val as RoutingStrategy;
+    }
+  }
+  return out;
+}
+
 export interface SessionLifecycleStoreOptions {
   flushDebounceMs?: number;
   maxFlushRetries?: number;
@@ -112,16 +137,10 @@ export class SessionLifecycleStore {
     try {
       if (existsSync(this.filePath)) {
         const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as Partial<PersistedLifecycleFile>;
-        const rawBotEnabled = parsed.botEnabled;
-        const botEnabled: Record<string, boolean> = {};
-        if (rawBotEnabled && typeof rawBotEnabled === "object") {
-          for (const [key, val] of Object.entries(rawBotEnabled)) {
-            if (typeof val === "boolean") botEnabled[key] = val;
-          }
-        }
         return {
           toggles: { ...DEFAULT_LIFECYCLE_TOGGLES, ...parsed.toggles },
-          botEnabled,
+          botEnabled: parseBotEnabledMap(parsed.botEnabled),
+          botStrategies: parseBotStrategiesMap(parsed.botStrategies),
           metrics: { ...EMPTY_LIFECYCLE_METRICS, ...parsed.metrics },
           threads: parsed.threads && typeof parsed.threads === "object" ? parsed.threads : {},
         };
@@ -130,6 +149,7 @@ export class SessionLifecycleStore {
     return {
       toggles: { ...DEFAULT_LIFECYCLE_TOGGLES },
       botEnabled: {},
+      botStrategies: {},
       metrics: { ...EMPTY_LIFECYCLE_METRICS },
       threads: {},
     };
@@ -305,11 +325,42 @@ export class SessionLifecycleStore {
   }
 
   clearBotOverride(botId: string): boolean {
+    let dirty = false;
     if (Object.hasOwn(this.data.botEnabled, botId)) {
       delete this.data.botEnabled[botId];
+      dirty = true;
+    }
+    if (Object.hasOwn(this.data.botStrategies, botId)) {
+      delete this.data.botStrategies[botId];
+      dirty = true;
+    }
+    if (dirty) {
       this.persist();
     }
     return this.isBotEnabled(botId);
+  }
+
+  getBotStrategy(botId?: string): RoutingStrategy | undefined {
+    if (!botId || !Object.hasOwn(this.data.botStrategies, botId)) return undefined;
+    const val = this.data.botStrategies[botId];
+    return typeof val === "string" && VALID_BOT_STRATEGIES.has(val) ? val : undefined;
+  }
+
+  setBotStrategy(botId: string, strategy: RoutingStrategy): RoutingStrategy {
+    this.data.botStrategies[botId] = strategy;
+    this.persist();
+    return strategy;
+  }
+
+  clearBotStrategy(botId: string): void {
+    if (Object.hasOwn(this.data.botStrategies, botId)) {
+      delete this.data.botStrategies[botId];
+      this.persist();
+    }
+  }
+
+  getBotStrategies(): Record<string, RoutingStrategy> {
+    return { ...this.data.botStrategies };
   }
 
   getBotOverrides(): Record<string, boolean> {

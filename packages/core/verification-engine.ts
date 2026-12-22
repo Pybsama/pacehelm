@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
   accessSync,
   constants as fsConstants,
@@ -1047,6 +1048,132 @@ function normalizeClaimedCandidate(
   return relPosix;
 }
 
+const TRAILING_PATH_PUNCTUATION = new Set([")", ",", ".", ";", ":", "'", '"', "`"]);
+const MAX_EXTERNAL_HASH_BYTES = 2 * 1024 * 1024;
+
+function trimTrailingPathPunctuation(raw: string): string {
+  const trimmed = raw.trim();
+  let end = trimmed.length;
+  while (end > 0 && TRAILING_PATH_PUNCTUATION.has(trimmed[end - 1]!)) {
+    end -= 1;
+  }
+  return trimmed.slice(0, end);
+}
+
+export interface ExternalFileFingerprint {
+  size: number;
+  mtimeMs: number;
+  sha256?: string;
+}
+
+function readExternalFileFingerprint(absPath: string): ExternalFileFingerprint | null {
+  try {
+    const st = statSync(absPath);
+    if (!st.isFile()) return null;
+    const sha256 =
+      st.size <= MAX_EXTERNAL_HASH_BYTES
+        ? createHash("sha256").update(readFileSync(absPath)).digest("hex")
+        : undefined;
+    return {
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ...(sha256 ? { sha256 } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Captures file fingerprints for external absolute paths outside `cwd` before a run or cascade hop. */
+export function captureExternalFileFingerprints(
+  paths: readonly string[],
+): Record<string, ExternalFileFingerprint> {
+  const out: Record<string, ExternalFileFingerprint> = {};
+  for (const absPath of paths) {
+    if (!absPath || !path.isAbsolute(absPath) || Object.hasOwn(out, absPath)) continue;
+    const fp = readExternalFileFingerprint(absPath);
+    if (fp) out[absPath] = fp;
+  }
+  return out;
+}
+
+/** Extracts absolute file paths outside `cwd` mentioned in text or worker summary. */
+export function extractExternalClaimedFilePaths(replyText: string, cwd?: string): string[] {
+  const found = new Set<string>();
+  const sanitized = replyText
+    .replace(FENCED_CODE_RE, " ")
+    .replace(BACKTICK_SHELL_CMD_RE, " ");
+  const inspect = (raw: string, matchIndex: number): void => {
+    const cleaned = trimTrailingPathPunctuation(raw);
+    if (!cleaned || /\s/.test(cleaned) || cleaned.startsWith("-") || /^https?:\/\//i.test(cleaned)) return;
+    if (/(?:providers\/antigravity\/|\/antigravity-acp\/brain\/|node_modules\/)/i.test(cleaned)) return;
+    if (cleaned.startsWith("/api/") || cleaned.startsWith("/v1/")) return;
+    if (!path.isAbsolute(cleaned) || !FILE_EXT_TOKEN_RE.test(cleaned)) return;
+    if (isInArchiveMentionContext(sanitized, matchIndex)) return;
+    if (cwd && resolveUnderWorkspace(cwd, cleaned)) return;
+    found.add(cleaned);
+  };
+  for (const match of sanitized.matchAll(BACKTICK_SPAN_RE)) {
+    if (match[1] && match.index !== undefined) inspect(match[1], match.index);
+  }
+  for (const match of sanitized.matchAll(BARE_TOKEN_RE)) {
+    if (match[1] && match.index !== undefined) inspect(match[1], match.index);
+  }
+  return [...found].slice(0, 8);
+}
+
+function isExternalFingerprintMutated(
+  current: ExternalFileFingerprint,
+  prior: ExternalFileFingerprint,
+): boolean {
+  if (current.sha256 && prior.sha256) {
+    return current.sha256 !== prior.sha256;
+  }
+  return current.size !== prior.size || current.mtimeMs > prior.mtimeMs;
+}
+
+function computeExternalMtimeThreshold(minMtimeMs: number | undefined, strictMtime: boolean): number | null {
+  if (typeof minMtimeMs !== "number" || !Number.isFinite(minMtimeMs)) {
+    return null;
+  }
+  return strictMtime ? minMtimeMs : minMtimeMs - 1_000;
+}
+
+function isExternalPathModified(
+  absPath: string,
+  threshold: number | null,
+  priorFingerprints: Readonly<Record<string, ExternalFileFingerprint>> | undefined,
+  strictMtime: boolean,
+): boolean {
+  const current = readExternalFileFingerprint(absPath);
+  if (!current || current.size <= 0) return false;
+  if (priorFingerprints && Object.hasOwn(priorFingerprints, absPath)) {
+    return isExternalFingerprintMutated(current, priorFingerprints[absPath]!);
+  }
+  if (threshold === null) return false;
+  return strictMtime ? current.mtimeMs > threshold : current.mtimeMs >= threshold;
+}
+
+function evaluateExternalModifiedFiles(
+  externalPaths: readonly string[],
+  options: {
+    minMtimeMs?: number;
+    priorFingerprints?: Readonly<Record<string, ExternalFileFingerprint>>;
+    strictMtime?: boolean;
+  },
+): string[] {
+  const { minMtimeMs, priorFingerprints, strictMtime = false } = options;
+  if (externalPaths.length === 0) return [];
+  const threshold = computeExternalMtimeThreshold(minMtimeMs, strictMtime);
+  const modified: string[] = [];
+  for (const absPath of externalPaths) {
+    if (isExternalPathModified(absPath, threshold, priorFingerprints, strictMtime)) {
+      modified.push(absPath);
+    }
+  }
+  return modified;
+}
+
 /** Extracts plausible file paths mentioned in the worker summary, ignoring URLs, shell cmds, and archive unpack hints. */
 export function extractClaimedFilePaths(replyText: string, cwd?: string): string[] {
   const found = new Set<string>();
@@ -1116,7 +1243,7 @@ export function readGroundedFileExcerpts(
 async function checkModuleScriptSyntax(code: string): Promise<string | null> {
   const tempDir = path.join(tmpdir(), "pacehelm-checks");
   mkdirSync(tempDir, { recursive: true, mode: 0o700 });
-  const tempFile = path.join(tempDir, `mod-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mjs`);
+  const tempFile = path.join(tempDir, `mod-${process.pid}-${Date.now()}-${randomBytes(6).toString("hex")}.mjs`);
   try {
     writeFileSync(tempFile, code, { mode: 0o600 });
     await execFileAsync("node", ["--check", tempFile], { timeout: 5_000 });
@@ -1316,13 +1443,17 @@ function formatArtifactDetail(targetFiles: readonly string[], deletedFiles: read
 
 function buildArtifactCheck(params: {
   requireDiff: boolean;
+  mutatedFiles: readonly string[];
   targetFiles: readonly string[];
   deletedFiles: readonly string[];
   emptyClaimed: readonly string[];
   missingClaimed: readonly string[];
   diff: WorkspaceDiffDetails;
+  requireIncrementalMutation?: boolean;
+  incrementalMutationCount?: number;
 }): { check: VerificationCheckItem; failed: boolean } {
-  const totalMutations = params.targetFiles.length + params.deletedFiles.length;
+  const totalMutations = params.mutatedFiles.length + params.deletedFiles.length;
+  const reportedFiles = params.requireDiff ? params.mutatedFiles : params.targetFiles;
   if (params.emptyClaimed.length > 0) {
     return {
       failed: true,
@@ -1359,6 +1490,18 @@ function buildArtifactCheck(params: {
       },
     };
   }
+  if (params.requireIncrementalMutation && (params.incrementalMutationCount ?? 0) === 0) {
+    return {
+      failed: true,
+      check: {
+        id: "artifact",
+        label: "Workspace artifacts",
+        category: "artifact",
+        status: "fail",
+        detail: "No new created or modified files after previous verification failure",
+      },
+    };
+  }
   if (params.missingClaimed.length > 0) {
     const detail = `unverified path mention(s): ${params.missingClaimed.join(", ")}`;
     return {
@@ -1378,8 +1521,8 @@ function buildArtifactCheck(params: {
       id: "artifact",
       label: "Workspace artifacts",
       category: "artifact",
-      status: totalMutations > 0 ? "pass" : "skipped",
-      detail: formatArtifactDetail(params.targetFiles, params.deletedFiles),
+      status: reportedFiles.length + params.deletedFiles.length > 0 ? "pass" : "skipped",
+      detail: formatArtifactDetail(reportedFiles, params.deletedFiles),
     },
   };
 }
@@ -1500,6 +1643,11 @@ export async function runL1DeterministicChecks(input: {
   cwd?: string;
   beforeSnapshot?: WorkspaceSnapshot;
   beforeBaseline?: WorkspaceBaseline;
+  hopStartBaseline?: WorkspaceBaseline;
+  beforeExternalFingerprints?: Readonly<Record<string, ExternalFileFingerprint>>;
+  hopStartExternalFingerprints?: Readonly<Record<string, ExternalFileFingerprint>>;
+  startedAtMs?: number;
+  hopStartedAtMs?: number;
   replyText: string;
   tier: VerificationTier;
   acceptanceCriteria: readonly string[];
@@ -1512,6 +1660,11 @@ export async function runL1DeterministicChecks(input: {
     cwd,
     beforeSnapshot,
     beforeBaseline,
+    hopStartBaseline,
+    beforeExternalFingerprints,
+    hopStartExternalFingerprints,
+    startedAtMs,
+    hopStartedAtMs,
     replyText,
     tier,
     acceptanceCriteria,
@@ -1542,8 +1695,28 @@ export async function runL1DeterministicChecks(input: {
   const diff = await diffWorkspaceBaselineDetailed(effectiveBaseline, cwd, scanOptions);
   const claimedPaths = extractClaimedFilePaths(replyText, cwd);
   const { missingClaimed, emptyClaimed, existingClaimed } = evaluateClaimedFiles(cwd, claimedPaths, diff);
+  const externalClaimedPaths = extractExternalClaimedFilePaths(replyText, cwd);
+  const verifiedExternalModified = evaluateExternalModifiedFiles(externalClaimedPaths, {
+    minMtimeMs: startedAtMs,
+    priorFingerprints: beforeExternalFingerprints,
+  });
 
-  let targetFiles = [...new Set([...diff.changedFiles, ...existingClaimed])].slice(0, 12);
+  let incrementalMutationCount: number | undefined;
+  if (requireDiff && hopStartBaseline) {
+    const hopDiff = await diffWorkspaceBaselineDetailed(hopStartBaseline, cwd, scanOptions);
+    const hopExternalModified = evaluateExternalModifiedFiles(externalClaimedPaths, {
+      minMtimeMs: hopStartedAtMs ?? startedAtMs,
+      priorFingerprints: hopStartExternalFingerprints,
+      strictMtime: true,
+    });
+    incrementalMutationCount =
+      hopDiff.changedFiles.length + hopDiff.deletedFiles.length + hopExternalModified.length;
+  }
+
+  const mutatedFiles = [...new Set([...diff.changedFiles, ...verifiedExternalModified])].slice(0, 12);
+  let targetFiles = requireDiff
+    ? [...diff.changedFiles].slice(0, 12)
+    : [...new Set([...diff.changedFiles, ...existingClaimed])].slice(0, 12);
   if (!requireDiff && executionKind === "workspace_build" && targetFiles.length === 0 && diff.deletedFiles.length === 0) {
     targetFiles = [...diff.afterFiles.keys()]
       .filter((f) => /\.(?:html?|js|mjs|cjs|json|py|css|ts)$/i.test(f))
@@ -1553,11 +1726,14 @@ export async function runL1DeterministicChecks(input: {
   const checks: VerificationCheckItem[] = [];
   const artifact = buildArtifactCheck({
     requireDiff,
+    mutatedFiles,
     targetFiles,
     deletedFiles: diff.deletedFiles,
     emptyClaimed,
     missingClaimed,
     diff,
+    requireIncrementalMutation: Boolean(requireDiff && hopStartBaseline),
+    incrementalMutationCount,
   });
   checks.push(artifact.check);
 
@@ -1577,7 +1753,7 @@ export async function runL1DeterministicChecks(input: {
   if (viewport) checks.push(viewport.check);
 
   const passed = !artifact.failed && !syntax.failed && !htmlAssets?.failed && !viewport?.failed;
-  return { checks, changedFiles: targetFiles, deletedFiles: diff.deletedFiles, passed };
+  return { checks, changedFiles: requireDiff ? mutatedFiles : targetFiles, deletedFiles: diff.deletedFiles, passed };
 }
 
 /** Parses strict JSON returned by independent L2 verifier model. */
@@ -1671,6 +1847,11 @@ export async function runVerificationPipeline(input: {
   cwd?: string;
   beforeSnapshot?: WorkspaceSnapshot;
   beforeBaseline?: WorkspaceBaseline;
+  hopStartBaseline?: WorkspaceBaseline;
+  beforeExternalFingerprints?: Readonly<Record<string, ExternalFileFingerprint>>;
+  hopStartExternalFingerprints?: Readonly<Record<string, ExternalFileFingerprint>>;
+  startedAtMs?: number;
+  hopStartedAtMs?: number;
   replyText: string;
   userRequirements: readonly string[];
   acceptanceCriteria: readonly string[];
@@ -1692,6 +1873,11 @@ export async function runVerificationPipeline(input: {
     cwd: input.cwd,
     beforeSnapshot: input.beforeSnapshot,
     beforeBaseline: input.beforeBaseline,
+    hopStartBaseline: input.hopStartBaseline,
+    beforeExternalFingerprints: input.beforeExternalFingerprints,
+    hopStartExternalFingerprints: input.hopStartExternalFingerprints,
+    startedAtMs: input.startedAtMs,
+    hopStartedAtMs: input.hopStartedAtMs,
     replyText: input.replyText,
     tier: input.tier,
     acceptanceCriteria: input.acceptanceCriteria,

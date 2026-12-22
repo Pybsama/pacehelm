@@ -3,6 +3,7 @@ import type {
   FeatureEvalContextMode,
   FeatureEvalRating,
   FeatureEvalTargetKind,
+  RoutingStrategy,
   SessionLifecycleMetrics,
   SessionLifecycleToggles,
   ThreadLifecycleSnapshot,
@@ -18,6 +19,7 @@ export interface LifecycleStateResponse {
   botId?: string;
   botEnabled?: boolean;
   botOverride?: boolean | null;
+  botStrategy?: RoutingStrategy | null;
   managedRouting?: ManagedRoutingStateView;
   snapshot?: ThreadLifecycleSnapshot;
 }
@@ -27,6 +29,7 @@ export interface BotLifecycleToggleResponse {
   botId: string;
   botEnabled: boolean;
   botOverride?: boolean | null;
+  botStrategy?: RoutingStrategy | null;
   managedRouting?: ManagedRoutingStateView;
 }
 
@@ -56,6 +59,7 @@ export async function setBotLifecycleEnabled(
   botId: string,
   enabled: boolean,
   threadId?: string,
+  strategy?: RoutingStrategy | null,
 ): Promise<BotLifecycleToggleResponse> {
   const params = new URLSearchParams({ botId });
   if (threadId) params.set("threadId", threadId);
@@ -66,6 +70,27 @@ export async function setBotLifecycleEnabled(
       body: JSON.stringify({
         botId,
         enabled,
+        ...(strategy !== undefined ? { strategy } : {}),
+        ...(threadId ? { threadId } : {}),
+      }),
+    },
+  );
+}
+
+export async function setBotLifecycleStrategy(
+  botId: string,
+  strategy: RoutingStrategy | null,
+  threadId?: string,
+): Promise<BotLifecycleToggleResponse> {
+  const params = new URLSearchParams({ botId });
+  if (threadId) params.set("threadId", threadId);
+  return harnessApi<BotLifecycleToggleResponse>(
+    `/api/ext/session-lifecycle/toggle?${params.toString()}`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        botId,
+        strategy,
         ...(threadId ? { threadId } : {}),
       }),
     },

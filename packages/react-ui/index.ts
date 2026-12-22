@@ -91,6 +91,7 @@ export {
   retryWithModel,
   reverifyIsolatedTask,
   setBotLifecycleEnabled,
+  setBotLifecycleStrategy,
   skipClarifyPhase,
   stopIsolatedTask,
   submitFeatureEvalFeedback,
@@ -107,7 +108,11 @@ export {
   type GroupManagedRoutingControlProps,
   type GroupManagedRoutingValue,
 } from "./GroupManagedRoutingControl";
-export { HarnessModelMenuRow, PaceHelmModelMenuRow } from "./HarnessModelMenuRow";
+export {
+  HarnessModelMenuRow,
+  PaceHelmModelMenuRow,
+  resolveModelTriggerAutoPrefix,
+} from "./HarnessModelMenuRow";
 export {
   formatCooldownDuration,
   LocalUsageSummaryRow,
@@ -138,7 +143,9 @@ export {
   applyLifecycleRuntimeEvent,
   getBotLifecycleEnabled,
   getBotLifecycleOverride,
+  getBotLifecycleStrategy,
   getBotManagedRouting,
+  getEffectiveBotStrategy,
   getThreadLifecycleSnapshot,
   hydrateBotLifecycleEnabled,
   hydrateThreadLifecycle,
@@ -149,6 +156,7 @@ export {
   setBotLifecycleEnabledLocal,
   setThreadLifecycleSnapshot,
   toggleBotLifecycleEnabled,
+  updateBotLifecycleStrategy,
   useBotLifecycleEnabled,
   useThreadLifecycle,
 } from "./state";

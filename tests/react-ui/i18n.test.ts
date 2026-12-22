@@ -304,7 +304,7 @@ describe("react-ui i18n & Tier-1 locale alignment", () => {
     };
 
     const enKeys = Object.keys(diskPacks.en);
-    expect(enKeys).toHaveLength(135);
+    expect(enKeys).toHaveLength(136);
 
     for (const locale of SUPPORTED_LIFECYCLE_LOCALES) {
       const pack = diskPacks[locale];

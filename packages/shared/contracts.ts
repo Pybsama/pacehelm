@@ -1,11 +1,12 @@
 import { z } from "zod";
-import type { ExecutionTraceSummary } from "./execution-trace.ts";
+import type { ExecutionTraceSummary, RouteSelectionSource } from "./execution-trace.ts";
 import type { InstanceLocalUsageSnapshot } from "./local-usage.ts";
 import type { ManagedRoutingStateView } from "./managed-routing.ts";
 import type {
   AutoRouteDecision,
   ExecutionKind,
   ModelTier,
+  RoutingStrategy,
   TaskDifficulty,
   TaskDifficultyProbs,
   TurnExecutionPolicy,
@@ -431,7 +432,13 @@ export interface HarnessHostAdapter {
     botId: string,
     threadId: string,
     text: string,
-    meta?: { kind?: "activity" | "text"; turnSucceeded?: boolean; workerThreadId?: string },
+    meta?: {
+      kind?: "activity" | "text";
+      turnSucceeded?: boolean;
+      workerThreadId?: string;
+      execution?: ExecutionTraceSummary;
+      modelSelectionSource?: RouteSelectionSource;
+    },
   ): void;
   broadcastLifecycle(event: {
     type: "lifecycle.state" | "lifecycle.decision" | "lifecycle.bot_toggle";
@@ -441,6 +448,7 @@ export interface HarnessHostAdapter {
     botId?: string;
     botEnabled?: boolean;
     botOverride?: boolean | null;
+    botStrategy?: RoutingStrategy | null;
     managedRouting?: ManagedRoutingStateView;
   }): void;
 }
